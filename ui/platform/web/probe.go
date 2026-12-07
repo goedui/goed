@@ -27,6 +27,7 @@ import (
 // 跑法：无头浏览器 dump-dom，读 #probe 的文本。
 func RunProbe() {
 	runContextProbe()
+	runPerformanceChecks()
 	// 宿主那一轮跑完就结束（它自己会把帧推完），所以排在最后。
 	runHostProbe()
 }
@@ -283,12 +284,15 @@ func runContextProbe() {
 
 // hostProbe 记录宿主回调收到的东西，用来断言「DOM 事件 → 平台回调」这条链路。
 type hostProbe struct {
-	paints   int
-	pointers []string
-	keys     []string
-	wheels   []string
-	comps    []string
-	caret    int
+	paints     int
+	pointers   []string
+	keys       []string
+	wheels     []string
+	ctrlWheels []string
+	comps      []string
+	pans       []string
+	menus      int
+	caret      int
 }
 
 func (p *hostProbe) last(list []string) string {
@@ -349,6 +353,14 @@ func runHostProbe() {
 		Wheel: func(x, y, delta float32) {
 			p.wheels = append(p.wheels, fmt.Sprintf("%.0f,%.0f,%.2f", x, y, delta))
 		},
+		CtrlWheel: func(x, y, delta float32) {
+			p.ctrlWheels = append(p.ctrlWheels, fmt.Sprintf("%.0f,%.0f,%.2f", x, y, delta))
+		},
+		Pan: func(x, y, dx, dy float32) bool {
+			p.pans = append(p.pans, fmt.Sprintf("%.0f,%.0f,%.0f,%.0f", x, y, dx, dy))
+			return true
+		},
+		ContextMenu: func(x, y float32) bool { p.menus++; return true },
 		Composition: func(text string, cursor int) bool {
 			p.comps = append(p.comps, fmt.Sprintf("%q@%d", text, cursor))
 			return true
@@ -477,6 +489,7 @@ func runHostChecks(p *hostProbe, h *host, canvas js.Value, errs []string, shim *
 	// 移出画布要报 (-1,-1)：控件靠它清 hover。
 	dispatch(canvas, "pointerleave", map[string]any{"clientX": 500, "clientY": 500})
 	probeCheck("pointerleave 上报 (-1,-1)", p.last(p.pointers) == "-1,-1,false,false", p.last(p.pointers))
+	runTouchChecks(p, h, canvas, dispatch)
 
 	// ---- 11. 滚轮 --------------------------------------------------------
 	// deltaMode=0（像素）下一格算 100px，且向上为正（与 windows 的
@@ -485,6 +498,8 @@ func runHostChecks(p *hostProbe, h *host, canvas js.Value, errs []string, shim *
 	probeCheck("wheel 像素模式换算成格", p.last(p.wheels) == "50,20,-1.00", p.last(p.wheels))
 	dispatch(canvas, "wheel", map[string]any{"clientX": 50, "clientY": 20, "deltaY": -300, "deltaMode": 0})
 	probeCheck("wheel 向上滚为负", p.last(p.wheels) == "50,20,3.00", p.last(p.wheels))
+	dispatch(canvas, "wheel", map[string]any{"clientX": 50, "clientY": 20, "deltaY": 100, "deltaMode": 0, "ctrlKey": true})
+	probeCheck("Ctrl+wheel 单独换算为缩放事件", len(p.wheels) == 2 && p.last(p.ctrlWheels) == "50,20,-1.00", fmt.Sprintf("wheel=%v ctrlWheel=%v", p.wheels, p.ctrlWheels))
 
 	// ---- 12. 键盘 --------------------------------------------------------
 	// 可打印键一次带出 VK 与字符（对齐 Windows 的 WM_KEYDOWN + WM_CHAR）。
@@ -511,10 +526,10 @@ func runHostChecks(p *hostProbe, h *host, canvas js.Value, errs []string, shim *
 	probeCheck("Ctrl+V 不转发给引擎", len(p.keys) == before, fmt.Sprintf("keys %d → %d", before, len(p.keys)))
 
 	// ---- 13. 输入法 ------------------------------------------------------
-	dispatch(win, "compositionstart", map[string]any{"data": ""})
-	dispatch(win, "compositionupdate", map[string]any{"data": "ni"})
+	dispatch(h.textarea, "compositionstart", map[string]any{"data": ""})
+	dispatch(h.textarea, "compositionupdate", map[string]any{"data": "ni"})
 	probeCheck("compositionupdate 报组合串", p.last(p.comps) == `"ni"@2`, p.last(p.comps))
-	dispatch(win, "compositionend", map[string]any{"data": "你"})
+	dispatch(h.textarea, "compositionend", map[string]any{"data": "你"})
 	probeCheck("compositionend 清空组合串", p.last(p.comps) == `""@0`, p.last(p.comps))
 	probeCheck("compositionend 上屏字符", p.last(p.keys) == `key=0x0 char='你' down=true ctrl=false shift=false alt=false`, p.last(p.keys))
 
@@ -549,15 +564,42 @@ func runHostChecks(p *hostProbe, h *host, canvas js.Value, errs []string, shim *
 	probeReport()
 }
 
+func runTouchChecks(p *hostProbe, h *host, canvas js.Value, dispatch func(js.Value, string, map[string]any)) {
+	touch := func(name string, x, y int) {
+		dispatch(canvas, name, map[string]any{"clientX": x, "clientY": y, "pointerId": 7, "pointerType": "touch", "isPrimary": true})
+	}
+	before := len(p.pointers)
+	touch("pointerdown", 150, 120)
+	touch("pointermove", 150, 50)
+	touch("pointerup", 150, 50)
+	probeCheck("Touch swipe scrolls without clicking", len(p.pointers) == before && p.last(p.pans) == "150,120,0,70", p.last(p.pans))
+	touch("pointerdown", 150, 120)
+	touch("pointercancel", 150, 120)
+	touch("pointerup", 150, 120)
+	probeCheck("Canceled touch cannot click", len(p.pointers) == before, p.last(p.pointers))
+	touch("pointerdown", 150, 120)
+	touch("pointerup", 150, 120)
+	probeCheck("Touch tap fires once and clears hover", len(p.pointers) == before+3 && p.pointers[before+1] == "150,120,false,true" && p.last(p.pointers) == "-1,-1,false,false", p.last(p.pointers))
+	touch("pointerdown", 150, 120)
+	dispatch(canvas, "contextmenu", nil)
+	touch("pointerup", 150, 120)
+	probeCheck("Touch context menu consumes the tap", p.menus == 1 && len(p.pointers) == before+3, fmt.Sprint(p.menus))
+	deleteBefore := len(p.keys)
+	dispatch(h.textarea, "beforeinput", map[string]any{"inputType": "deleteContentBackward"})
+	probeCheck("Soft keyboard deletion", len(p.keys) == deleteBefore+1 && strings.Contains(p.last(p.keys), "key=0x8 "), p.last(p.keys))
+}
+
 // eventCtor 把事件类型映射到对应的构造函数名。
 func eventCtor(typ string) string {
 	switch typ {
-	case "pointerdown", "pointermove", "pointerup", "pointerleave":
+	case "pointerdown", "pointermove", "pointerup", "pointerleave", "pointercancel":
 		return "PointerEvent"
 	case "wheel":
 		return "WheelEvent"
 	case "compositionstart", "compositionupdate", "compositionend":
 		return "CompositionEvent"
+	case "beforeinput", "input":
+		return "InputEvent"
 	default:
 		return "KeyboardEvent"
 	}

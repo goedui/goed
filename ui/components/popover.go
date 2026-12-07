@@ -27,7 +27,8 @@ func init() {
 // Popover 菜单/下拉本体。Attrs: anchor, alignX, items []string, onSelect, onClose。
 // items 里 "---" / "-" 画成分隔线。
 //
-// 它自己会：按 anchor 找锚点、靠边时夹回画布并上下翻转、Esc 关闭。三处菜单
+// 它自己会：按 anchor 找锚点、靠边时夹回画布并上下翻转、Esc 关闭，且由框架在
+// 点击面板外时调用 onClose。三处菜单
 // （MenuBar 的下拉、Select 的选项、ContextMenu 的右键面板）都是它在画，区别只在
 // 「摆在哪」由谁决定。
 //
@@ -192,6 +193,13 @@ func layoutPopover(ctx renderer.Context, n *runtime.VNode, x, y, w, h float32, s
 }
 
 func paintPopover(ctx renderer.Context, n *runtime.VNode, style renderer.TextStyle, th theme.Theme) {
+	if renderer.ColorSet(th.Surface) {
+		// Ghost menu buttons share the card surface, not the window title bar.
+		th.Titlebar = th.Surface
+	}
+	if renderer.ColorSet(th.SurfaceHover) {
+		th.TitlebarHover = th.SurfaceHover
+	}
 	bg := renderer.ColorFrom(th.Background)
 	if bg.A == 0 {
 		bg = renderer.RGB(255, 255, 255)
@@ -199,9 +207,15 @@ func paintPopover(ctx renderer.Context, n *runtime.VNode, style renderer.TextSty
 	if th.Dark {
 		bg = renderer.ColorFrom(th.Titlebar)
 	}
+	if renderer.ColorSet(th.Surface) {
+		bg = renderer.ColorFrom(th.Surface)
+	}
 	border := renderer.RGB(150, 158, 172)
 	if th.Dark {
 		border = renderer.RGB(92, 92, 92)
+	}
+	if renderer.ColorSet(th.Surface) && renderer.ColorSet(th.Separator) {
+		border = renderer.ColorFrom(th.Separator)
 	}
 	shadow := renderer.RGBA(20, 24, 32, 48)
 	ctx.FillRoundedRect(n.X+3, n.Y+4, n.W, n.H, 8, shadow)

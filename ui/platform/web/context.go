@@ -23,10 +23,8 @@ import (
 	"strconv"
 	"strings"
 	"syscall/js"
-	"unicode/utf8"
 
 	"github.com/goedui/goed/ui/renderer"
-	"github.com/goedui/goed/ui/theme"
 )
 
 // 解码后的图片缓存上限。缓存的意义：DrawImage 的 data 是「同一张图的字节」，
@@ -57,28 +55,18 @@ type canvasContext struct {
 	clips int
 
 	// lastFont 避免每帧重复写 ctx.font：一次属性写就要重新解析字体串。
-	lastFont string
-	fonts    map[string]*fontMetrics
+	lastFont     string
+	fonts        map[fontKey]*fontMetrics
+	textMeasures textMeasureCache
+	state        canvasState
+	states       []canvasState
+	colors       map[renderer.Color]string
 
 	images     map[uint64]*cachedImage
 	imageOrder []uint64
 	imageBytes int
 
 	pix *pixelSurface
-}
-
-// fontMetrics 是一套字体串的量宽结果。key 见 fontKey。
-type fontMetrics struct {
-	css string
-	// lineH 是自然行高，ascent 是基线到行顶。两者由 fontBoundingBox* 给出。
-	// forced 表示这次度量带了强制行距：基线改用行高的 0.8，和 DirectWrite 的
-	// UNIFORM baseline=spacing*0.8 对齐，光标才贴在字上。
-	lineH  float32
-	ascent float32
-	forced bool
-	// widths 是逐 rune 的步进缓存。折行要按 rune 累加（见 wrapLines），
-	// 没有缓存的话一屏中文要几千次 measureText。
-	widths map[rune]float32
 }
 
 // cachedImage 是一张解码好、放在离屏 canvas 上的图片。
@@ -121,7 +109,7 @@ func newCanvasContext(canvas, ctx2d js.Value) *canvasContext {
 		ctx:    ctx2d,
 		scale:  1,
 		dpi:    96,
-		fonts:  map[string]*fontMetrics{},
+		fonts:  map[fontKey]*fontMetrics{},
 		images: map[uint64]*cachedImage{},
 	}
 }
@@ -150,34 +138,34 @@ func (c *canvasContext) resize(pixelW, pixelH int, width, height, dpi float32) {
 	}
 	c.clips = 0
 	c.lastFont = ""
+	c.state = canvasState{}
+	clear(c.states)
+	c.states = c.states[:0]
 	// setTransform 之外还要把上一次的变换基线钉住：save/restore 栈里的
 	// 内容已经随 canvas.width 赋值清空了，这里写的就是新基线。
 	c.ctx.Call("setTransform", c.scale, 0, 0, c.scale, 0, 0)
 	c.ctx.Set("textBaseline", "alphabetic")
+	c.ctx.Set("textAlign", "left")
+	c.ctx.Set("fontKerning", "none")
+	c.ctx.Set("letterSpacing", "0px")
 	c.ctx.Set("lineJoin", "miter")
 	c.ctx.Set("lineCap", "butt")
+	c.ctx.Set("imageSmoothingQuality", "high")
 }
 
 func (c *canvasContext) Width() float32  { return c.width }
 func (c *canvasContext) Height() float32 { return c.height }
 func (c *canvasContext) DPI() float32    { return c.dpi }
 
-// clearFontCache 丢掉字体度量缓存：webfont 加载完成之后之前量出来的宽度就不作数了，
-// 必须重算——否则整屏文字会按回退字体的宽度排版。
-func (c *canvasContext) clearFontCache() {
-	c.fonts = map[string]*fontMetrics{}
-	c.lastFont = ""
-}
-
 func (c *canvasContext) Clear(col renderer.Color) {
 	// 先把残留的裁剪弹干净：canvas 的裁剪是栈式的，只要有一层没收，
 	// 下面这次全屏 fillRect 就只覆盖那一小块。
 	for c.clips > 0 {
-		c.ctx.Call("restore")
+		c.restoreState()
 		c.clips--
 	}
 	c.ctx.Call("setTransform", 1, 0, 0, 1, 0, 0)
-	c.ctx.Set("fillStyle", cssColor(col))
+	c.fillColor(col)
 	c.ctx.Call("fillRect", 0, 0, c.pixelW, c.pixelH)
 	c.ctx.Call("setTransform", c.scale, 0, 0, c.scale, 0, 0)
 }
@@ -207,7 +195,7 @@ func (c *canvasContext) FillRect(x, y, w, h float32, col renderer.Color) {
 	if w <= 0 || h <= 0 {
 		return
 	}
-	c.ctx.Set("fillStyle", cssColor(col))
+	c.fillColor(col)
 	c.ctx.Call("fillRect", x, y, w, h)
 }
 
@@ -227,7 +215,7 @@ func (c *canvasContext) FillRoundedRect(x, y, w, h, r float32, col renderer.Colo
 		c.FillRect(x, y, w, h, col)
 		return
 	}
-	c.ctx.Set("fillStyle", cssColor(col))
+	c.fillColor(col)
 	roundRectPath(c.ctx, x, y, w, h, r)
 	c.ctx.Call("fill")
 }
@@ -248,8 +236,7 @@ func (c *canvasContext) DrawRoundedRect(x, y, w, h, r float32, col renderer.Colo
 	if max := minf(w, h) / 2; r > max {
 		r = max
 	}
-	c.ctx.Set("strokeStyle", cssColor(col))
-	c.ctx.Set("lineWidth", width)
+	c.strokeColor(col, width)
 	c.ctx.Set("lineJoin", "round")
 	roundRectPath(c.ctx, x, y, w, h, r)
 	c.ctx.Call("stroke")
@@ -265,8 +252,7 @@ func (c *canvasContext) DrawRect(x, y, w, h float32, col renderer.Color, width f
 	if width <= 0 {
 		width = 1
 	}
-	c.ctx.Set("strokeStyle", cssColor(col))
-	c.ctx.Set("lineWidth", width)
+	c.strokeColor(col, width)
 	c.ctx.Call("strokeRect", x, y, w, h)
 }
 
@@ -274,111 +260,11 @@ func (c *canvasContext) DrawLine(x1, y1, x2, y2 float32, col renderer.Color, wid
 	if width <= 0 {
 		width = 1
 	}
-	c.ctx.Set("strokeStyle", cssColor(col))
-	c.ctx.Set("lineWidth", width)
+	c.strokeColor(col, width)
 	c.ctx.Call("beginPath")
 	c.ctx.Call("moveTo", x1, y1)
 	c.ctx.Call("lineTo", x2, y2)
 	c.ctx.Call("stroke")
-}
-
-// DrawText 与 MeasureText 共用同一套折行与字体度量（见 wrapLines / useFont）。
-//
-// 对齐语义对齐 windows 后端：maxW / maxH 小于等于 0 时按整个画布算；VAlign 按
-// **全部行**算起始 y，再按 maxH 限高截行——DirectWrite 是「先排版、再按矩形裁」
-// （居中时溢出对称），这里简化成从顶部截。
-func (c *canvasContext) DrawText(text string, x, y, maxW, maxH float32, style renderer.TextStyle) {
-	if text == "" {
-		return
-	}
-	if maxW <= 0 {
-		maxW = c.width
-	}
-	if maxH <= 0 {
-		maxH = c.height
-	}
-	f := c.useFont(style)
-	lines := c.wrapLines(text, maxW, f, style)
-	lineH := f.lineH
-	if style.LineSpacing > 0 {
-		lineH = style.LineSpacing
-	}
-	totalH := float32(len(lines)) * lineH
-	startY := y
-	switch style.VAlign {
-	case renderer.AlignCenter:
-		startY = y + (maxH-totalH)/2
-	case renderer.AlignEnd:
-		startY = y + maxH - totalH
-	}
-	limit := len(lines)
-	if !style.NoWrap && maxH > 0 {
-		maxLines := int(maxH / lineH)
-		if maxLines < 1 {
-			maxLines = 1
-		}
-		if limit > maxLines {
-			limit = maxLines
-		}
-	}
-	c.applyTextState(f, style.Color)
-	for i := 0; i < limit; i++ {
-		line := lines[i]
-		if line == "" {
-			continue
-		}
-		sx := x
-		switch style.Align {
-		case renderer.AlignCenter:
-			sx = x + (maxW-c.lineBoxWidth(line, f))/2
-		case renderer.AlignEnd:
-			sx = x + maxW - c.lineBoxWidth(line, f)
-		}
-		// textBaseline 用 alphabetic。基线取行盒的 0.8：编辑器强制行距时
-		// DirectWrite 也是 baseline = spacing*0.8，光标按这个比例画。
-		// 用 fontBoundingBoxAscent 会把字顶顶到行盒顶，光标却按 0.8 停在中间。
-		c.ctx.Call("fillText", line, sx, startY+float32(i)*lineH+lineBaseline(lineH, f))
-	}
-}
-
-func (c *canvasContext) MeasureText(text string, maxW float32, style renderer.TextStyle) (float32, float32) {
-	if text == "" {
-		return 0, 0
-	}
-	f := c.useFont(style)
-	if maxW <= 0 {
-		maxW = 1e6
-	}
-	lines := c.wrapLines(text, maxW, f, style)
-	var maxLine float32
-	for _, ln := range lines {
-		if w := c.lineBoxWidth(ln, f); w > maxLine {
-			maxLine = w
-		}
-	}
-	lineH := f.lineH
-	if style.LineSpacing > 0 {
-		lineH = style.LineSpacing
-	}
-	return maxLine, float32(len(lines)) * lineH
-}
-
-// lineBoxWidth 是这一行在布局里需要的宽度。
-//
-// wrapLines 按单字宽度累加决定断行，画字则用整串 measureText。
-// canvas 上这两套数字经常差零点几个像素（kerning / 亚像素取整）。
-// 只报整串宽度的话，布局给的盒子会刚好让最后一个字被折到下一行，
-// 再被单行高度裁掉——状态栏「Esc 取消」就只剩「Esc 取」。
-func (c *canvasContext) lineBoxWidth(line string, f *fontMetrics) float32 {
-	w := c.measureLine(line, f)
-	var sum float32
-	for _, r := range line {
-		sum += c.runeWidth(f, r)
-	}
-	if sum > w {
-		w = sum
-	}
-	return float32(math.Ceil(float64(w)))
 }
 
 func (c *canvasContext) DrawImage(data []byte, x, y, w, h float32) {
@@ -389,8 +275,7 @@ func (c *canvasContext) DrawImage(data []byte, x, y, w, h float32) {
 	if img == nil {
 		return
 	}
-	c.ctx.Set("imageSmoothingEnabled", true)
-	c.ctx.Set("imageSmoothingQuality", "high")
+	c.smoothImages(true)
 	c.ctx.Call("drawImage", img.canvas, x, y, w, h)
 }
 
@@ -417,14 +302,12 @@ func (c *canvasContext) DrawImageRounded(data []byte, x, y, w, h, r float32) {
 	if img == nil {
 		return
 	}
-	c.ctx.Call("save")
+	c.saveState()
 	roundRectPath(c.ctx, x, y, w, h, r)
 	c.ctx.Call("clip")
-	c.ctx.Set("imageSmoothingEnabled", true)
-	c.ctx.Set("imageSmoothingQuality", "high")
+	c.smoothImages(true)
 	c.ctx.Call("drawImage", img.canvas, x, y, w, h)
-	c.ctx.Call("restore")
-	c.lastFont = ""
+	c.restoreState()
 }
 
 // DrawPixels 把一块 NRGBA 近邻缩放着画上去。
@@ -432,7 +315,7 @@ func (c *canvasContext) DrawImageRounded(data []byte, x, y, w, h, r float32) {
 // 近邻而不是线性：接口注释里写明这块缓冲是「游戏画面、实时可视化」用的，
 // 放大时要看得见像素格。DrawImage 那条路则相反，保持线性 + high。
 func (c *canvasContext) DrawPixels(pix []byte, pw, ph int, x, y, w, h float32) {
-	if pw < 1 || ph < 1 || w <= 0 || h <= 0 {
+	if !validImageSize(pw, ph) || w <= 0 || h <= 0 {
 		return
 	}
 	need := pw * ph * 4
@@ -440,18 +323,20 @@ func (c *canvasContext) DrawPixels(pix []byte, pw, ph int, x, y, w, h float32) {
 		return
 	}
 	if c.pix == nil || c.pix.w != pw || c.pix.h != ph {
+		if c.pix != nil {
+			releaseCanvas(c.pix.canvas)
+		}
 		c.pix = newPixelSurface(pw, ph)
 	}
 	js.CopyBytesToJS(c.pix.array, pix[:need])
 	c.pix.octx.Call("putImageData", c.pix.data, 0, 0)
-	c.ctx.Set("imageSmoothingEnabled", false)
+	c.smoothImages(false)
 	c.ctx.Call("drawImage", c.pix.canvas, x, y, w, h)
 }
 
 func (c *canvasContext) PushClip(x, y, w, h float32) {
-	// save/restore 会把 font、textBaseline 一起弹掉。弹完必须清 lastFont，
-	// 否则下一笔字按缓存以为字体还在，实际落到浏览器默认的 10px 上。
-	c.ctx.Call("save")
+	// Keep the state mirror paired with Canvas save/restore.
+	c.saveState()
 	c.ctx.Call("beginPath")
 	if w <= 0 || h <= 0 {
 		c.ctx.Call("rect", x, y, 0, 0)
@@ -460,235 +345,14 @@ func (c *canvasContext) PushClip(x, y, w, h float32) {
 	}
 	c.ctx.Call("clip")
 	c.clips++
-	c.lastFont = ""
 }
 
 func (c *canvasContext) PopClip() {
 	if c.clips <= 0 {
 		return
 	}
-	c.ctx.Call("restore")
+	c.restoreState()
 	c.clips--
-	c.lastFont = ""
-}
-
-// applyTextState 在每次画字前把字体状态钉死。
-// PushClip 的 save/restore 会清掉 ctx.font，只靠 lastFont 缓存会画出另一套字。
-func (c *canvasContext) applyTextState(f *fontMetrics, col renderer.Color) {
-	if f != nil {
-		c.ctx.Set("font", f.css)
-		c.lastFont = f.css
-	}
-	c.ctx.Set("textBaseline", "alphabetic")
-	c.ctx.Set("textAlign", "left")
-	c.ctx.Set("fontKerning", "none")
-	c.ctx.Set("letterSpacing", "0px")
-	c.ctx.Set("fillStyle", cssColor(col))
-}
-
-// ===== 字体度量与折行 ==================================================
-
-func fontKey(st renderer.TextStyle) string {
-	var b strings.Builder
-	b.WriteString(st.FontFamily)
-	b.WriteByte(0)
-	b.WriteString(strconv.FormatFloat(float64(st.FontSize), 'f', -1, 32))
-	b.WriteByte(0)
-	b.WriteString(strconv.Itoa(st.Weight))
-	if st.Italic {
-		b.WriteString("i")
-	}
-	return b.String()
-}
-
-// LayoutText 报告和 DrawText 同一套折行与步进，编辑框用它摆光标。
-func (c *canvasContext) LayoutText(text string, maxW float32, style renderer.TextStyle) renderer.TextLayout {
-	f := c.useFont(style)
-	lineH := f.lineH
-	if style.LineSpacing > 0 {
-		lineH = style.LineSpacing
-	}
-	if maxW <= 0 {
-		maxW = 1e6
-	}
-	lines := c.wrapLines(text, maxW, f, style)
-	out := renderer.TextLayout{LineH: lineH, LineCount: len(lines)}
-	off := 0
-	for li, line := range lines {
-		out.Points = append(out.Points, renderer.TextPoint{Off: off, Line: li, X: 0})
-		// 前缀整串宽，和 fillText 同一套字距。单字累加会把光标越推越偏。
-		runes := []rune(line)
-		for i := 1; i <= len(runes); i++ {
-			prefix := string(runes[:i])
-			off += utf8.RuneLen(runes[i-1])
-			out.Points = append(out.Points, renderer.TextPoint{
-				Off: off, Line: li, X: c.measureLine(prefix, f),
-			})
-		}
-		if li+1 < len(lines) && off < len(text) && text[off] == '\n' {
-			off++
-		}
-	}
-	if len(out.Points) == 0 {
-		out.Points = []renderer.TextPoint{{Off: 0, Line: 0, X: 0}}
-		out.LineCount = 1
-	}
-	return out
-}
-
-// useFont 取字体度量并把 ctx.font 切过去。折行、量宽、画字都依赖
-// ctx.font 与传入的 style 一致——不一致的话量出来的宽度和画出来的对不上。
-func (c *canvasContext) useFont(st renderer.TextStyle) *fontMetrics {
-	key := fontKey(st)
-	f, ok := c.fonts[key]
-	if !ok {
-		f = c.buildFont(st)
-		c.fonts[key] = f
-	}
-	f.forced = st.LineSpacing > 0
-	if c.lastFont != f.css {
-		c.ctx.Set("font", f.css)
-		c.lastFont = f.css
-	}
-	return f
-}
-
-func (c *canvasContext) buildFont(st renderer.TextStyle) *fontMetrics {
-	css := fontCSS(st)
-	f := &fontMetrics{css: css, widths: map[rune]float32{}}
-	c.ctx.Set("font", css)
-	c.lastFont = css
-	size := st.FontSize
-	if size <= 0 {
-		size = theme.Default.FontSize
-	}
-	m := c.ctx.Call("measureText", "Mg")
-	asc, okA := jsNumber(m.Get("fontBoundingBoxAscent"))
-	desc, okD := jsNumber(m.Get("fontBoundingBoxDescent"))
-	if !okA || asc <= 0 {
-		// fontBoundingBox* 是较新的属性。取不到就退回「em 框」的常见比例，
-		// 行高会略偏，但量宽/画字仍然一致，不会错位。
-		asc = float64(size) * 0.8
-	}
-	if !okD || desc <= 0 {
-		desc = float64(size) * 0.2
-	}
-	f.ascent = float32(asc)
-	f.lineH = float32(asc + desc)
-	if f.lineH <= 0 {
-		f.lineH = size * 1.2
-	}
-	return f
-}
-
-// FontMetrics 报告行盒度量。强制行距时基线是行高的 0.8，和 DirectWrite
-// UNIFORM 一致；否则用字体自己的 fontBoundingBoxAscent。
-func (c *canvasContext) FontMetrics(style renderer.TextStyle) (renderer.FontMetrics, bool) {
-	f := c.useFont(style)
-	lineH := f.lineH
-	if style.LineSpacing > 0 {
-		lineH = style.LineSpacing
-	}
-	ascent := f.ascent
-	if style.LineSpacing > 0 {
-		ascent = lineH * 0.8
-	}
-	if ascent > lineH {
-		ascent = lineH
-	}
-	if ascent < 0 {
-		ascent = 0
-	}
-	return renderer.FontMetrics{Ascent: ascent, Descent: lineH - ascent}, f.lineH > 0
-}
-
-func (c *canvasContext) measureLine(line string, f *fontMetrics) float32 {
-	if line == "" {
-		return 0
-	}
-	// PushClip 的 save/restore 会把 ctx.font 弹回默认 10px。
-	// 不重写的话，光标按 10px 量宽，字却按 14px 画。
-	if f != nil && c.lastFont != f.css {
-		c.ctx.Set("font", f.css)
-		c.lastFont = f.css
-	}
-	return float32(c.ctx.Call("measureText", line).Get("width").Float())
-}
-
-// runeWidth 是编辑框光标用的步进。canvas 的 measureText(单字) 和
-// measureText(整串) 差在字距上：密码点、拉丁字母会越积越偏。
-// 用「前缀整串宽之差」才和 fillText 画出来的位置一致。
-func (c *canvasContext) runeWidth(f *fontMetrics, r rune) float32 {
-	if w, ok := f.widths[r]; ok {
-		return w
-	}
-	w := c.advanceOf(f, string(r))
-	f.widths[r] = w
-	return w
-}
-
-func (c *canvasContext) advanceOf(f *fontMetrics, s string) float32 {
-	if s == "" {
-		return 0
-	}
-	// 夹在同一对字母中间量，字距和单独量一个字符不一样。
-	// "H"+s+"H" 的增量才是这段文字在句子里的步进。
-	full := c.measureLine("H"+s+"H", f)
-	side := c.measureLine("HH", f)
-	w := full - side
-	if w < 0 {
-		w = 0
-	}
-	return w
-}
-
-// lineBaseline 是这一行的基线，相对行顶。
-// 一律用行高的 0.8：编辑器光标、DirectWrite UNIFORM 都是这个比例。
-// 自然行距时 fontBoundingBoxAscent 经常大于行高，字会画出格子、和光标错开。
-func lineBaseline(lineH float32, f *fontMetrics) float32 {
-	if lineH > 0 {
-		return lineH * 0.8
-	}
-	if f != nil && f.ascent > 0 {
-		return f.ascent
-	}
-	return 0
-}
-
-// wrapLines 按宽度折行。**必须与编辑框自己的排版一致**：ui/components 的
-// inputLayout.build 是「逐 rune 累加步进、超过 wrapW 就断行、不在空格处提前
-// 断开」，这里用同一套规则，光标落点 / 选区高亮才会和画出来的字对齐。
-//
-// 反过来如果这里改用 measureText(整行) 去试宽，得到的断点会和编辑框算的
-// 差一两个字——那个差异在点选文本时非常明显（点在第 3 个字符上，光标落在
-// 第 5 个字符后面）。
-//
-// \n 是硬换行，NoWrap 只关掉软折行、不关硬换行。
-func (c *canvasContext) wrapLines(text string, maxW float32, f *fontMetrics, st renderer.TextStyle) []string {
-	runes := []rune(text)
-	noWrap := st.NoWrap || maxW <= 0
-	lines := make([]string, 0, 4)
-	start := 0
-	var x float32
-	for i := 0; i < len(runes); i++ {
-		r := runes[i]
-		if r == '\n' {
-			lines = append(lines, string(runes[start:i]))
-			start = i + 1
-			x = 0
-			continue
-		}
-		w := c.runeWidth(f, r)
-		if !noWrap && x+w > maxW && i > start {
-			lines = append(lines, string(runes[start:i]))
-			start = i
-			x = w
-			continue
-		}
-		x += w
-	}
-	lines = append(lines, string(runes[start:]))
-	return lines
 }
 
 // ===== 图片 ============================================================
@@ -718,6 +382,7 @@ func (c *canvasContext) remember(key uint64, img *cachedImage) {
 		c.imageOrder = c.imageOrder[1:]
 		if victim, ok := c.images[old]; ok {
 			c.imageBytes -= victim.bytes
+			releaseCanvas(victim.canvas)
 			delete(c.images, old)
 		}
 	}
@@ -726,19 +391,26 @@ func (c *canvasContext) remember(key uint64, img *cachedImage) {
 // decodeImage 同步解码并贴到离屏 canvas 上。任何一步失败都返回 nil
 // （画不出来可以，画错不行）。
 func decodeImage(data []byte) *cachedImage {
+	config, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil || !validImageSize(config.Width, config.Height) {
+		return nil
+	}
 	src, _, err := image.Decode(bytes.NewReader(data))
 	if err != nil {
 		return nil
 	}
 	b := src.Bounds()
 	w, h := b.Dx(), b.Dy()
-	if w < 1 || h < 1 || w*h > maxImagePixels {
+	if !validImageSize(w, h) {
 		return nil
 	}
 	// 统一转成 NRGBA：ImageData 要的正是「非预乘 RGBA」，与 image.NRGBA
 	// 的内存布局逐字节一致，可以直接 memcpy。
-	rgba := image.NewNRGBA(image.Rect(0, 0, w, h))
-	draw.Draw(rgba, rgba.Bounds(), src, b.Min, draw.Src)
+	rgba, ok := src.(*image.NRGBA)
+	if !ok || rgba.Stride != w*4 || len(rgba.Pix) != w*h*4 {
+		rgba = image.NewNRGBA(image.Rect(0, 0, w, h))
+		draw.Draw(rgba, rgba.Bounds(), src, b.Min, draw.Src)
+	}
 
 	doc := js.Global().Get("document")
 	off := doc.Call("createElement", "canvas")
@@ -749,6 +421,16 @@ func decodeImage(data []byte) *cachedImage {
 	js.CopyBytesToJS(arr, rgba.Pix)
 	octx.Call("putImageData", js.Global().Get("ImageData").New(arr, w, h), 0, 0)
 	return &cachedImage{canvas: off, w: w, h: h, bytes: len(rgba.Pix)}
+}
+
+func validImageSize(w, h int) bool {
+	return w > 0 && h > 0 && w <= maxImagePixels/h
+}
+
+func releaseCanvas(canvas js.Value) {
+	// Release the backing store immediately instead of waiting for browser GC.
+	canvas.Set("width", 0)
+	canvas.Set("height", 0)
 }
 
 func hashBytes(data []byte) uint64 {
@@ -773,61 +455,6 @@ func roundRectPath(ctx js.Value, x, y, w, h, r float32) {
 	ctx.Call("lineTo", x, y+r)
 	ctx.Call("arcTo", x, y, x+r, y, r)
 	ctx.Call("closePath")
-}
-
-// fontCSS 组装 canvas 的 font 串（font-style font-weight font-size font-family）。
-func fontCSS(st renderer.TextStyle) string {
-	family := st.FontFamily
-	if family == "" {
-		family = theme.Default.FontFamily
-	}
-	size := st.FontSize
-	if size <= 0 {
-		size = theme.Default.FontSize
-	}
-	// 与 windows 后端一样收成 0.5 DIP 一档，避免 13.000001 这类键把度量缓存撑爆。
-	size = float32(int(size*2+0.5)) / 2
-	weight := st.Weight
-	if weight <= 0 {
-		weight = 400
-	}
-	var b strings.Builder
-	if st.Italic {
-		b.WriteString("italic ")
-	}
-	b.WriteString(strconv.Itoa(weight))
-	b.WriteByte(' ')
-	b.WriteString(strconv.FormatFloat(float64(size), 'f', -1, 32))
-	b.WriteString("px ")
-	b.WriteString(quoteFamily(family))
-	// 主题里的字体名是 Windows 的（Segoe UI）。浏览器上必须挂一串回退，
-	// 否则换台机器就掉到 serif 了。回退串不影响度量一致性：量宽与画字
-	// 用的是同一个 font 串，浏览器自己会选同一套字体。
-	b.WriteString(`, "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, "Microsoft YaHei", "PingFang SC", "Noto Sans SC", sans-serif`)
-	return b.String()
-}
-
-// quoteFamily 给带空格的字体名加引号。已经写成字体列表（含逗号）的原样返回。
-func quoteFamily(name string) string {
-	if name == "" || strings.ContainsAny(name, ",") {
-		return name
-	}
-	if strings.ContainsAny(name, "\"'") {
-		return name
-	}
-	for i := 0; i < len(name); i++ {
-		ch := name[i]
-		if ch == ' ' || ch == '-' || ch == '_' || (ch >= '0' && ch <= '9') ||
-			(ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') {
-			continue
-		}
-		// 非 ASCII（中文家族名）也要引起来。
-		return `"` + name + `"`
-	}
-	if strings.ContainsAny(name, " -") {
-		return `"` + name + `"`
-	}
-	return name
 }
 
 func cssColor(c renderer.Color) string {

@@ -26,6 +26,7 @@ type App struct {
 	appTitleBar bool
 	// noCaptionButtons 关掉顶部条右侧系统按钮的命中区，见 HideCaptionButtons。
 	noCaptionButtons bool
+	noWindowBorder   bool
 	titleStyle       runtime.Style
 	icon             []byte
 	// dropFiles 是「从资源管理器拖进窗口」的回调；nil = 不接受拖入。
@@ -155,6 +156,14 @@ func (a *App) HideCaptionButtons() *App {
 	return a
 }
 
+// DisableWindowBorder 关闭 Windows 窗口默认显示的描边。
+func (a *App) DisableWindowBorder() *App {
+	if a != nil {
+		a.noWindowBorder = true
+	}
+	return a
+}
+
 // Icon 设置窗口图标。ico 是标准 ICO（含 16/32 等尺寸）；空则用默认应用图标。
 func (a *App) Icon(ico []byte) *App {
 	if a != nil {
@@ -244,18 +253,22 @@ func (a *App) Run() error {
 	platform.SetFrame(platform.FrameState{Title: title, Active: true})
 
 	var (
-		px, py     float32
-		down       bool
-		editDrag   bool
-		dragTarget *runtime.VNode
-		hits       []runtime.Hit
-		tree       []*runtime.VNode
+		px, py                float32 = -1, -1
+		down                  bool
+		pointerStartX, startY float32
+		pointerMoved          bool
+		editDrag              bool
+		dragTarget            *runtime.VNode
+		hover                 runtime.HoverState
+		hits                  []runtime.Hit
+		tree                  []*runtime.VNode
 		// hitW / hitH 是采集 hits 时的绘制表面尺寸，haveHits 表示已经采过。
 		// 命中区必须「在布局之后」采集：节点的 X/Y/W/H 是 PaintTree 写进去的，
 		// 早于它采集只会得到一堆 0 宽高的矩形，界面于是点不动。窗口尺寸变化时
 		// 也要重采，否则缩放后点击位置会整体错位。
 		hitW, hitH float32
 		haveHits   bool
+		hitsMoved  bool
 	)
 
 	// 自绘标题栏的应用要把「顶部条里哪些点是我的控件」告诉宿主。不说的话宿主会把
@@ -272,13 +285,28 @@ func (a *App) Run() error {
 	}
 	platform.AppTitleBar = a.appTitleBar
 
+	contextMenuAt := func(x, y float32) bool {
+		n := runtime.HitNode(tree, x, y)
+		if n == nil {
+			return false
+		}
+		fn, ok := n.Attrs["onContextMenu"].(func(float32, float32))
+		if !ok || fn == nil {
+			return false
+		}
+		fn(x, y)
+		invalidate()
+		return true
+	}
 	err := platform.Run(platform.Options{
-		Title:  title,
-		Width:  a.width,
-		Height: a.height,
-		Dark:   activeTheme.DarkMode(),
-		Icon16: iconImage(a.icon, 16),
-		Icon32: iconImage(a.icon, 32),
+		Title:          title,
+		Width:          a.width,
+		Height:         a.height,
+		Dark:           activeTheme.DarkMode(),
+		DarkMode:       func() bool { return activeTheme.DarkMode() },
+		NoWindowBorder: a.noWindowBorder,
+		Icon16:         iconImage(a.icon, 16),
+		Icon32:         iconImage(a.icon, 32),
 		// 自绘标题栏时，顶部条里属于应用的控件要交回客户区，见 hitTest。
 		ClientHitTest:    clientHitTest,
 		NoCaptionButtons: a.noCaptionButtons,
@@ -292,7 +320,7 @@ func (a *App) Run() error {
 		Paint: func(ctx renderer.Context) {
 			renderer.SetPointer(px, py, down)
 			w, h := ctx.Width(), ctx.Height()
-			rebuilt := a.continuous || dirty || tree == nil
+			rebuilt := a.continuous || dirty || !haveHits || w != hitW || h != hitH
 			// 标题栏每帧都要重建：hover / pressed 由宿主在 WM_NCMOUSEMOVE 里
 			// 直接 requestFrame，不经过 dirty 标记，若只在 dirty 时重渲染，
 			// 画的还是上一帧的 VNode，关闭按钮的红色 hover 永远出不来。
@@ -318,10 +346,12 @@ func (a *App) Run() error {
 			tree = append(tree, tb...)
 			tree = append(tree, nodes...)
 			renderer.PaintTree(ctx, tree, activeTheme)
-			if rebuilt || !haveHits || w != hitW || h != hitH {
+			if rebuilt || hitsMoved {
 				hits = runtime.CollectHits(tree)
 				hitW, hitH = w, h
 				haveHits = true
+				hitsMoved = false
+				hover.Update(hits, px, py)
 			}
 			if afterPaint != nil {
 				afterPaint(ctx)
@@ -331,17 +361,31 @@ func (a *App) Run() error {
 			}
 		},
 		Pointer: func(x, y float32, isDown, click bool) {
-			runtime.DispatchHover(hits, px, py, x, y)
-			hoverChanged := runtime.HoverChanged(hits, px, py, x, y)
 			downChanged := down != isDown
 			wasDown := down
+			if !wasDown && isDown {
+				pointerStartX, startY = x, y
+				pointerMoved = false
+			}
+			if wasDown && (isDown || click) && max(absPointerDelta(x-pointerStartX), absPointerDelta(y-startY)) >= 3 {
+				pointerMoved = true
+			}
+			isClick := click && !pointerMoved
 			px, py, down = x, y, isDown
 			renderer.SetPointer(px, py, down)
+			hoverChanged := hover.Update(hits, px, py)
 			redraw := func() {
 				platform.RequestFrame()
 			}
-			if click {
+			if wasDown && !isDown && dragTarget != nil && dragTarget.Attrs != nil {
+				if fn, ok := dragTarget.Attrs["onPointerUp"].(func()); ok {
+					fn()
+					dirty = true
+				}
+			}
+			if isClick {
 				dirty = true
+				runtime.ClosePopoversOutside(tree, x, y)
 				if fn := runtime.HitTest(hits, x, y); fn != nil {
 					fn()
 				} else if !editDrag {
@@ -349,9 +393,16 @@ func (a *App) Run() error {
 				}
 				editDrag = false
 				dragTarget = nil
+				pointerMoved = false
 				components.EndScrollDrag()
 				redraw()
 				return
+			}
+			if wasDown && !isDown {
+				editDrag = false
+				dragTarget = nil
+				pointerMoved = false
+				components.EndScrollDrag()
 			}
 			if !wasDown && isDown {
 				dirty = true
@@ -391,6 +442,7 @@ func (a *App) Run() error {
 						// 滚动条拖拽只改偏移，重排一次就够，不必重建组件树；
 						// 没真抓住滑块（按在容器空白处）就完全不用重绘。
 						if components.ScrollDragging() {
+							hitsMoved = true
 							platform.RequestFrame()
 						}
 					} else {
@@ -402,25 +454,15 @@ func (a *App) Run() error {
 				redraw()
 			}
 		},
-		// 右键：只做一件事 —— 把「右键按下了、按在哪儿」告诉指针下那个节点。
-		//
-		// 不做冒泡、不自己记状态（菜单开在哪开什么全在节点自己的回调里）。找节点用
-		// 与左键同一个 HitNode，所以浮层天然优先：右键面板开着时不会被底下的编辑区抢走。
 		RightPointer: func(x, y float32, isDown bool) {
-			if !isDown {
-				return
+			if isDown {
+				contextMenuAt(x, y)
 			}
+		},
+		ContextMenu: contextMenuAt,
+		TouchDragTarget: func(x, y float32) bool {
 			n := runtime.HitNode(tree, x, y)
-			if n == nil || n.Attrs == nil {
-				return
-			}
-			fn, ok := n.Attrs["onContextMenu"].(func(float32, float32))
-			if !ok || fn == nil {
-				return
-			}
-			fn(x, y)
-			dirty = true
-			platform.RequestFrame()
+			return n != nil && n.Tag == "slider" && n.Attrs["onPointerDrag"] != nil
 		},
 		Key: func(key int, char rune, isDown, ctrl, shift, alt bool) {
 			// 同上：GOED_DEBUG_HIT=1 时把按键事件与当前焦点打到 stdout，
@@ -451,7 +493,52 @@ func (a *App) Run() error {
 		},
 		Wheel: func(x, y, delta float32) {
 			components.HandleWheel(tree, x, y, delta)
+			hitsMoved = true
 			platform.RequestFrame()
+		},
+		CtrlWheel: func(x, y, delta float32) {
+			if components.HandleCtrlWheel(tree, x, y, delta) {
+				hitsMoved = true
+				platform.RequestFrame()
+			}
+		},
+		Pan: func(x, y, dx, dy float32) bool {
+			if !components.HandlePan(tree, x, y, dx, dy) {
+				return false
+			}
+			hitsMoved = true
+			return true
+		},
+		BeginPan: func(x, y float32) runtime.PanGesture {
+			gesture := components.NewPanGesture(func() []*runtime.VNode { return tree }, x, y)
+			move := gesture.Move
+			gesture.Move = func(dx, dy float32) bool {
+				if !move(dx, dy) {
+					return false
+				}
+				hitsMoved = true
+				return true
+			}
+			return gesture
+		},
+		InputFocused: func() bool {
+			id := runtime.FocusedID()
+			if id == "" {
+				return false
+			}
+			n := runtime.FindByID(tree, id)
+			// A click can declare focus before its editor appears in the next frame.
+			if n == nil {
+				return dirty
+			}
+			return n.Attrs["onTextInput"] != nil && !renderer.AttrBool(n, "readonly") && !renderer.AttrBool(n, "disabled")
+		},
+		TextInput: func(text string) bool {
+			if runtime.DispatchTextInput(tree, text) {
+				invalidate()
+				return true
+			}
+			return false
 		},
 		// 输入法组合串交给焦点控件自己绘制（返回 true 时系统不再画内联组合窗）。
 		Composition: func(text string, cursor int) bool {
@@ -467,6 +554,13 @@ func (a *App) Run() error {
 	inst.Unmount()
 	titleBar.Unmount()
 	return err
+}
+
+func absPointerDelta(v float32) float32 {
+	if v < 0 {
+		return -v
+	}
+	return v
 }
 
 // scrollDragNode 报告节点上的 onPointerDown 是否由引擎补的滚动条拖拽（见

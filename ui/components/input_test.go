@@ -213,6 +213,23 @@ func TestInputDragSelectsText(t *testing.T) {
 	}
 }
 
+func TestFocusedInputRevealsPrefilledCaret(t *testing.T) {
+	const id = "t-prefilled-caret"
+	n, _ := newInput(id, strings.Repeat("long title ", 10), nil)
+	n.Style.Width = 160
+	runtime.SetFocus(id)
+	t.Cleanup(func() { runtime.SetFocus(""); ResetInputState(id) })
+	ctx := &mockContext{w: 400, h: 200}
+	for _, value := range []string{renderer.AttrString(n, "value"), strings.Repeat("updated title ", 20)} {
+		n.Attrs["value"] = value
+		renderer.PaintTree(ctx, []*runtime.VNode{n}, theme.Light)
+		x, y, w, h, ok := FocusedCaretRect()
+		if !ok || x < n.X || x+w > n.X+n.W || y < n.Y || y+h > n.Y+n.H {
+			t.Fatalf("prefilled caret is outside the input: %.1f,%.1f %.1fx%.1f; input %.1f,%.1f %.1fx%.1f", x, y, w, h, n.X, n.Y, n.W, n.H)
+		}
+	}
+}
+
 func TestInputDragSelectsOverflowText(t *testing.T) {
 	ctx := &mockContext{w: 400, h: 200}
 	text := "abcdefghijklmnopqrstuvwxyz"

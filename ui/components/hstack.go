@@ -28,12 +28,9 @@ func measureHStack(ctx renderer.Context, n *runtime.VNode, maxW, maxH float32, s
 	// 宽度**不能**改成传可用宽度：贪婪的子节点（vstack 只要 maxW > 0 就报满 maxW）
 	// 会各自都报全宽，两列并排时第二列直接被推到行外——实测 HStack(Width 660) 里
 	// 放两个无宽度无 flex 的 VStack，两列各报 660，第二列右缘跑到 1364（行右缘 696）。
-	var (
-		kept    []*runtime.VNode
-		natural []float32 // 自然宽度
-		flex    []float32 // flex 权重
-		heights []float32 // 按自然宽度量出来的高度
-	)
+	var nodes [16]*runtime.VNode
+	var values [4][16]float32
+	kept, natural, flex, heights := nodes[:0], values[0][:0], values[1][:0], values[2][:0]
 	for _, c := range n.Children {
 		if c == nil {
 			continue
@@ -66,6 +63,9 @@ func measureHStack(ctx renderer.Context, n *runtime.VNode, maxW, maxH float32, s
 	if n.Style.Width > 0 {
 		w = n.Style.Width
 	}
+	if n.Style.MaxWidth > 0 && w > n.Style.MaxWidth {
+		w = n.Style.MaxWidth
+	}
 	// 横向可滚时视口也停在父级给的宽度。内容更宽的部分靠 overflow 平移，
 	// 不能把整行撑开，否则视口和内容一样宽，滚轮没有可滚范围。
 	if maxW > 0 && w > maxW {
@@ -82,10 +82,7 @@ func measureHStack(ctx renderer.Context, n *runtime.VNode, maxW, maxH float32, s
 	if innerW < 0 {
 		innerW = 0
 	}
-	widths, _ := renderer.Distribute(natural, flex, gap, innerW)
-	if runtime.OverflowScrolls(n.Style, true) && naturalRowWidth(natural, gap) > innerW {
-		widths = natural
-	}
+	widths, _ := stackWidths(values[3][:], natural, flex, gap, innerW, n.Style)
 	var contentH float32
 	for i, c := range kept {
 		ch := heights[i]
@@ -125,12 +122,9 @@ func layoutHStack(ctx renderer.Context, n *runtime.VNode, x, y, w, h float32, st
 
 	// 同 measureHStack：先按自然宽度量每一列，再用**同一份**分配规则分宽度。
 	// 两处共用 renderer.Distribute，测量与布局才会对「每一列多宽」得出同一个答案。
-	var (
-		kept    []*runtime.VNode
-		natural []float32
-		flex    []float32
-		heights []float32
-	)
+	var nodes [16]*runtime.VNode
+	var values [4][16]float32
+	kept, natural, flex, heights := nodes[:0], values[0][:0], values[1][:0], values[2][:0]
 	for _, c := range n.Children {
 		if c == nil {
 			continue
@@ -145,13 +139,7 @@ func layoutHStack(ctx renderer.Context, n *runtime.VNode, x, y, w, h float32, st
 		flex = append(flex, c.Style.Flex)
 		heights = append(heights, ih+m)
 	}
-	widths, leftover := renderer.Distribute(natural, flex, gap, innerW)
-	// 横向可滚且确实溢出时列保持自然宽度。没溢出仍按 Flex 铺满，
-	// 交给外层形成「内容窄时填满、内容宽时滚动」的行为。
-	if used := naturalRowWidth(natural, gap); runtime.OverflowScrolls(n.Style, true) && used > innerW {
-		widths = natural
-		leftover = innerW - used
-	}
+	widths, leftover := stackWidths(values[3][:], natural, flex, gap, innerW, n.Style)
 
 	cx := x + pad
 	between := float32(0)
@@ -215,6 +203,16 @@ func naturalRowWidth(natural []float32, gap float32) float32 {
 		used += w
 	}
 	return used
+}
+
+func stackWidths(dst, natural, flex []float32, gap, innerW float32, style runtime.Style) ([]float32, float32) {
+	if used := naturalRowWidth(natural, gap); runtime.OverflowScrolls(style, true) && used > innerW {
+		return natural, innerW - used
+	}
+	if len(dst) < len(natural) {
+		dst = make([]float32, len(natural))
+	}
+	return renderer.DistributeInto(dst, natural, flex, gap, innerW)
 }
 
 func paintHStack(ctx renderer.Context, n *runtime.VNode, style renderer.TextStyle, th theme.Theme) {

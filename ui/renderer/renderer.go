@@ -118,6 +118,8 @@ type TextLayout struct {
 	LineH     float32
 	LineCount int
 	Points    []TextPoint
+	// FontFamily pins the resolved face when only visible lines are painted.
+	FontFamily string
 }
 
 // TextLayouter 由能报告「和 DrawText 相同折行」的后端实现（Windows 上是 DirectWrite）。

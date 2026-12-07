@@ -19,6 +19,7 @@ type Hit struct {
 	OnEnter    func()
 	OnLeave    func()
 	clips      []hitClip
+	node       *VNode
 }
 
 func (h Hit) Contains(x, y float32) bool {
@@ -63,32 +64,24 @@ func collectHitsClipped(nodes []*VNode, base, overlay *[]Hit, clips []hitClip) {
 // visitHitClipped 处理单个节点：收集自身 hit，再递归其孩子。
 func visitHitClipped(n *VNode, base, overlay *[]Hit, clips []hitClip) {
 	if OverlayTag(n.Tag) {
-		collectHits([]*VNode{n}, overlay)
+		collectHitSubtree(n, overlay, overlay, nil)
 		return
 	}
+	collectHitSubtree(n, base, overlay, clips)
+}
+
+func collectHitSubtree(n *VNode, base, overlay *[]Hit, clips []hitClip) {
 	if hitTarget(n) {
 		*base = append(*base, hitOf(n, clips))
 	}
 	next := clips
 	if OverflowClips(n.Style, true) || OverflowClips(n.Style, false) {
-		next = append(append([]hitClip{}, clips...), hitClip{n.X, n.Y, n.X + n.W, n.Y + n.H})
+		next = make([]hitClip, len(clips)+1)
+		copy(next, clips)
+		next[len(clips)] = hitClip{n.X, n.Y, n.X + n.W, n.Y + n.H}
 	}
 	if len(n.Children) > 0 {
 		collectHitsClipped(n.Children, base, overlay, next)
-	}
-}
-
-func collectHits(nodes []*VNode, out *[]Hit) {
-	for _, n := range nodes {
-		if n == nil {
-			continue
-		}
-		if hitTarget(n) {
-			*out = append(*out, hitOf(n, nil))
-		}
-		if len(n.Children) > 0 {
-			collectHits(n.Children, out)
-		}
 	}
 }
 
@@ -101,7 +94,8 @@ func hitOf(n *VNode, clips []hitClip) Hit {
 	return Hit{
 		X: n.X, Y: n.Y, W: n.W, H: n.H,
 		OnClick: n.OnClick, OnEnter: n.OnEnter, OnLeave: n.OnLeave,
-		clips: copyClips(clips),
+		// Clip chains are immutable; siblings can share them until the next collection.
+		clips: clips, node: n,
 	}
 }
 
@@ -213,13 +207,6 @@ func hitNodeWalk(nodes []*VNode, x, y float32) *VNode {
 
 type hitClip struct{ x0, y0, x1, y1 float32 }
 
-func copyClips(clips []hitClip) []hitClip {
-	if len(clips) == 0 {
-		return nil
-	}
-	return append([]hitClip{}, clips...)
-}
-
 func pointInClips(clips []hitClip, x, y float32) bool {
 	for _, c := range clips {
 		if x < c.x0 || y < c.y0 || x >= c.x1 || y >= c.y1 {
@@ -237,6 +224,32 @@ func HitTest(hits []Hit, x, y float32) func() {
 		}
 	}
 	return nil
+}
+
+// ClosePopoversOutside closes open popovers when a click lands outside their
+// laid-out panel. The caller should invoke this before dispatching the click
+// target so a trigger can use its rendered open state to toggle predictably.
+func ClosePopoversOutside(nodes []*VNode, x, y float32) bool {
+	closed := false
+	var visit func([]*VNode, bool)
+	visit = func(list []*VNode, inContextMenu bool) {
+		for _, n := range list {
+			if n == nil {
+				continue
+			}
+			insideContextMenu := inContextMenu || n.Tag == "ctxmenu"
+			if n.Tag == "popover" && !insideContextMenu && n.W > 0 && n.H > 0 &&
+				(x < n.X || x >= n.X+n.W || y < n.Y || y >= n.Y+n.H) && n.Attrs != nil {
+				if fn, ok := n.Attrs["onClose"].(func()); ok && fn != nil {
+					fn()
+					closed = true
+				}
+			}
+			visit(n.Children, insideContextMenu)
+		}
+	}
+	visit(nodes, false)
+	return closed
 }
 
 // HoverChanged 报告指针是否进入或离开了可点击区域。

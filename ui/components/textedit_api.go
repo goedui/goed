@@ -20,6 +20,11 @@ func FocusedCaretRect() (x, y, w, h float32, ok bool) {
 	if id == "" {
 		return 0, 0, 0, 0, false
 	}
+	if node := runtime.FindByID(renderer.LayoutRoot(), id); node != nil && node.Attrs != nil {
+		if caret, ok := node.Attrs["onCaretRect"].(func() (float32, float32, float32, float32, bool)); ok {
+			return caret()
+		}
+	}
 	editMu.Lock()
 	defer editMu.Unlock()
 	st := editStates[id]
@@ -36,6 +41,9 @@ func CaretLineCol(n *runtime.VNode) (line, col int) {
 	if n == nil {
 		return 0, 0
 	}
+	if renderer.AttrBool(n, "codeLogicalLines") {
+		return codeCaretLineCol(stateFor(n))
+	}
 	return stateFor(n).caretLineCol()
 }
 
@@ -45,7 +53,33 @@ func MoveCaret(n *runtime.VNode, line, col int) {
 	if n == nil {
 		return
 	}
+	if renderer.AttrBool(n, "codeLogicalLines") {
+		codeMoveCaret(stateFor(n), line, col)
+		return
+	}
 	stateFor(n).moveToLineCol(line, col)
+}
+
+// MoveCaretAt places the caret at the closest glyph to a point inside an editor.
+// Coordinates are relative to the editor node and use the same layout as painting.
+func MoveCaretAt(n *runtime.VNode, x, y float32) {
+	if n == nil {
+		return
+	}
+	st := stateFor(n)
+	if st.layout == nil {
+		return
+	}
+	line := 0
+	if st.layout.lineH > 0 {
+		line = int((y - inputTopPad + st.scrollY) / st.layout.lineH)
+	}
+	offset := editorAlignOffset(n, st.layout, line)
+	point := st.layout.pointAtXY(x-inputPad-offset+st.scrollX, y-inputTopPad+st.scrollY)
+	st.caret = clampCaret(st.value, st.valueOffsetFromDisplay(point.off))
+	st.anchor = st.caret
+	st.scrollSync = true
+	resetBlink()
 }
 
 // SelectedRange 返回当前选区的字节区间；has 为 false 表示没有选区。

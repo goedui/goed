@@ -11,19 +11,24 @@ var measureIgnoreAbsolute bool
 
 // placeFlow 按文档流纵向摆放。绝对定位不占位，留给 placeAbsolutes。
 func placeFlow(ctx Context, parent *runtime.VNode, nodes []*runtime.VNode, x, y, w, h float32, style TextStyle, th theme.Theme) {
-	var flow []*runtime.VNode
+	var only *runtime.VNode
+	count := 0
 	for _, c := range nodes {
 		if c != nil && !runtime.IsAbsolute(c) {
-			flow = append(flow, c)
+			only = c
+			count++
 		}
 	}
-	if h > 0 && len(flow) == 1 && fills(flow[0]) {
-		m := flow[0].Style.Margin
-		placeChild(ctx, parent, flow[0], x+m, y+m, w-2*m, h-2*m, style, th)
+	if h > 0 && count == 1 && fills(only) {
+		m := only.Style.Margin
+		placeChild(ctx, parent, only, x+m, y+m, w-2*m, h-2*m, style, th)
 		return
 	}
 	cy := y
-	for _, c := range flow {
+	for _, c := range nodes {
+		if c == nil || runtime.IsAbsolute(c) {
+			continue
+		}
 		_, ch := measureNode(ctx, c, w, 0, style, th)
 		m := c.Style.Margin
 		cx := x + m

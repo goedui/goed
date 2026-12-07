@@ -30,6 +30,22 @@ go run ./helloworld
 
 Windows 10/11 是主要桌面平台；Linux 使用 X11 后端，Web 使用 `js/wasm` 后端。macOS 后端尚未实现。
 
+## Web 构建
+
+在仓库根目录执行，构建只需要 Go：
+
+```sh
+go run ./ui/cmd/build_web ./helloworld
+```
+
+项目参数是 Go 应用所在的目录。默认输出到该项目的 `web/dist/`，可用 `-o` 指定其他目录，例如 `go run ./ui/cmd/build_web -o ./preview ./helloworld`。将生成的 `index.html` 和 `goed.js` 放在同一目录，双击 `index.html` 即可预览。
+
+WASM 使用 Brotli 压缩，浏览器解码器随 `goed.js` 打包。构建时自动移除 JavaScript 的普通注释、多余空格与换行，保留字符串内容、版权声明和语法必需的分隔符。构建和预览都不需要安装 Node.js 或 npm 依赖。
+
+没有 `web/index.html` 时，工具生成入口，浏览器标签页标题使用项目目录名。有 `web/index.html` 时，工具原样打包该文件。可参考[默认模板](../ui/cmd/build_web/index.html)自定义标题、画布样式和加载提示；保留 `<script src="goed.js" defer></script>` 启动应用。
+
+全屏应用的 `<canvas>` 可添加 `data-goed-viewport="window"`，并在 viewport meta 中加 `viewport-fit=cover`。宿主按浏览器可见视口和安全区调整画布，横竖屏切换或软键盘弹出时会重新布局。嵌入页面的画布沿用外层 CSS 尺寸。组件可用 `ui.WindowSize()` 读取当前布局尺寸；触摸滑动会交给滚动容器，有 `OnContextMenu` 的控件也支持长按。
+
 ## 快速使用
 
 一个界面由根组件、控件节点和 `CreateApp` 创建的应用组成。组件的 `setup` 只执行一次；返回的渲染函数在界面需要更新时重新生成节点。
@@ -70,7 +86,10 @@ func main() {
 | `Icon([]byte)` | 设置标准 ICO 窗口图标 |
 | `DropFiles(func([]string))` | 接收拖入窗口的文件路径 |
 | `HiddenTitlebar()` | 隐藏框架标题栏，由应用绘制顶部区域 |
+| `DisableWindowBorder()` | 关闭 Windows 窗口默认显示的描边 |
 | `Run()` | 创建窗口并进入消息循环，必须在主 goroutine 调用 |
+
+Windows 亮色主题窗口默认由宿主在内容绘制后统一绘制 1 个物理像素的描边，保留系统阴影，避免与系统描边叠加；暗色主题不绘制额外描边。亮色描边颜色随窗口激活状态变化，最大化时隐藏。
 
 ## HelloWorld
 
@@ -137,6 +156,8 @@ ui.Text(ui.Props{Style: ui.Style{Color: ui.RGB(100, 100, 100), Height: 22}}, "�
 
 `OnKeyDown` 接收 `ui.KeyEvent` 并返回 `bool`；返回 `true` 表示按键已处理。事件包含 `Key`、`Char`、`Ctrl`、`Shift`、`Alt`、`Down`。`OnContextMenu` 的签名是 `func(x, y float32)`，坐标为客户区 DIP。
 
+输入框设置稳定的 `ID` 后，框架按节点顺序处理 `Tab` / `Shift+Tab`，在已布局、可用的 `Input` / `Textarea` 之间循环切换焦点并触发 `OnBlur`。只读框也参与，禁用或无尺寸的框跳过；对话框和菜单打开时，焦点切换限制在最上层浮层内。控件或页面的 `OnKeyDown` 返回 `true` 可接管 Tab；可编辑的多行框默认仍用 Tab 插入缩进。
+
 ### Style
 
 `Style` 放在 `Props.Style` 中。布局尺寸、边距、字体等数值均为 DIP。颜色可用 `ui.RGB(r, g, b)` 或 `ui.RGBA(r, g, b, a)` 创建；颜色的 `A == 0` 表示未设置，走主题默认。
@@ -149,6 +170,7 @@ ui.Text(ui.Props{Style: ui.Style{Color: ui.RGB(100, 100, 100), Height: 22}}, "�
 | `MarginAuto`、`MarginLeftAuto` | 水平自动居中；HStack 中将本项及后续项推至右侧 |
 | `FontSize`、`FontFamily`、`Weight` | 字体字号、字体族、字重 |
 | `Align`、`Justify` | 交叉轴与主轴对齐；可用 `ui.Start`、`Center`、`End`、`Stretch`、`SpaceBetween` |
+| `VAlign` | `Text` 内容在文本框内的垂直对齐：`ui.Start`（默认）、`ui.Center`、`ui.End` |
 | `Overflow`、`OverflowX`、`OverflowY` | `ui.OverflowVisible`、`Hidden`、`Auto`、`Scroll`；轴向字段优先 |
 | `Position`、`Top`、`Right`、`Bottom`、`Left`、`Inset` | 相对、绝对或 sticky 定位及边缘偏移 |
 | `Color`、`Background`、`Border`、`Radius` | 前景、背景、描边与圆角 |
@@ -157,9 +179,11 @@ ui.Text(ui.Props{Style: ui.Style{Color: ui.RGB(100, 100, 100), Height: 22}}, "�
 
 创建文本节点。可选的第一个参数是 `ui.Props`，后续任意值会按顺序转成文本并拼接；字体、颜色和对齐由 `Style` 控制。显式设置足够的 `Style.Height`，避免绘制后端裁掉字形。
 
+图标和文字同行时，给 `HStack` 设置 `Align: ui.Center` 来居中摆放子项，再给 `Text` 设置 `VAlign: ui.Center` 来居中文本框内的文字。
+
 ```go
 ui.Text(ui.Props{Style: ui.Style{
-	Height: 24, FontSize: 14, Weight: 500, Color: ui.RGB(70, 78, 90),
+	Height: 24, FontSize: 14, Weight: 500, VAlign: ui.Center, Color: ui.RGB(70, 78, 90),
 }}, "你好，", "goed UI")
 ```
 
@@ -328,7 +352,7 @@ Select 的开合状态按 ID 保存，因此每个 Select 都应设置非空且�
 
 ### Switch
 
-布尔开关，使用 `Value bool` 和 `OnChange func(bool)`。`OnBG`、`OffBG`、`Knob` 可接受 `ui.Color` 或 `"#RRGGBB"` 字符串覆盖颜色；`Style.Width`、`Height` 覆盖默认尺寸，默认 40×22 DIP。
+布尔开关，使用 `Value bool` 和 `OnChange func(bool)`。开启时轨道使用主题按钮色，关闭时使用适配明暗主题的中性灰，滑块默认白色。`OnBG`、`OffBG`、`Knob` 可接受 `ui.Color` 或 `"#RRGGBB"` 字符串覆盖颜色；`Style.Width`、`Height` 覆盖默认尺寸，默认 40×22 DIP。
 
 ```go
 enabled := ui.Ref(false) // 在 Component 的 setup 中创建

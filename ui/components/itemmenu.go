@@ -87,6 +87,8 @@ func menuRowsFrom(v any) []MenuRow {
 //	title / hint       头部说明与键盘提示（都可省）
 //	footer             底部右侧文案（省则不画底栏）
 //	onSelect           func(string)，收到 MenuRow.ID
+//	onHighlight        func(string)，只移动键盘高亮，省略时回退到 onSelect
+//	onKeyDown          自定义按键，优先于面板默认键盘处理
 //	onClose            关闭回调：Esc / 点面板外都会走它
 //	selectedBackground 选中行底色（缺省 #04395E）
 //	selectedColor      选中行文字色（缺省白）
@@ -108,7 +110,21 @@ func ItemMenu(parts ...any) *runtime.VNode {
 			}
 		}
 	}
+	userKey := n.Attrs["onKeyDown"]
 	n.Attrs["onKeyDown"] = runtime.KeyHandler(func(e runtime.KeyEvent) bool {
+		switch fn := userKey.(type) {
+		case runtime.KeyHandler:
+			if fn != nil && fn(e) {
+				return true
+			}
+		case func(runtime.KeyEvent) bool:
+			if fn != nil && fn(e) {
+				return true
+			}
+		}
+		if !e.Down || e.Char != 0 || e.Ctrl || e.Alt || e.Shift {
+			return false
+		}
 		switch e.Key {
 		case runtime.KeyEscape:
 			if fn := onVoid(n, "onClose"); fn != nil {
@@ -116,8 +132,6 @@ func ItemMenu(parts ...any) *runtime.VNode {
 			}
 			return true
 		case runtime.KeyUp, runtime.KeyDown:
-			// 上下键在选项之间移动，而不是「选中第一项」：把当前项的相邻项
-			// 交给 onSelect，键盘习惯与列表导航一致。
 			idx := -1
 			for i, r := range rows {
 				if r.Active {
@@ -134,7 +148,9 @@ func ItemMenu(parts ...any) *runtime.VNode {
 			} else {
 				idx = (idx + step + len(rows)) % len(rows)
 			}
-			if fn := onString(n, "onSelect"); fn != nil {
+			if fn := onString(n, "onHighlight"); fn != nil {
+				fn(rows[idx].ID)
+			} else if fn := onString(n, "onSelect"); fn != nil {
 				fn(rows[idx].ID)
 			}
 			return true
@@ -305,15 +321,15 @@ func itemMenuCardRect(ctx renderer.Context, n *runtime.VNode, x, y, w, h float32
 	px := ax
 	py := ay + ah + 4
 	if ctx != nil {
-		if px+cw > ctx.Width() {
-			px = ctx.Width() - cw
+		if px+cw > ctx.Width()-16 {
+			px = ctx.Width() - cw - 16
 		}
 		if py+ch > ctx.Height() {
 			py = ay - ch - 4
 		}
 	}
-	if px < 0 {
-		px = 0
+	if ctx != nil && px < 16 && cw+32 <= ctx.Width() {
+		px = 16
 	}
 	if py < 0 {
 		py = 0

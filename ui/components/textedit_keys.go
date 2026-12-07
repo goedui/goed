@@ -61,7 +61,8 @@ func handleEditKey(n *runtime.VNode, e runtime.KeyEvent, multiline bool) bool {
 		return false
 	}
 	if renderer.AttrBool(n, "readonly") && isMutatingEditKey(e) {
-		return true
+		// Readonly fields still participate in Tab focus navigation.
+		return e.Key != runtime.KeyTab
 	}
 	st := stateFor(n)
 	onInput := func() {
@@ -520,6 +521,9 @@ func handleTextInput(n *runtime.VNode, text string) bool {
 	if n == nil || !runtime.IsFocused(n) || text == "" {
 		return false
 	}
+	if renderer.AttrBool(n, "readonly") || renderer.AttrBool(n, "disabled") {
+		return true
+	}
 	st := stateFor(n)
 	st.comp = ""
 	st.compAt = 0
@@ -550,8 +554,12 @@ func extendCaretFromPointer(n *runtime.VNode, extend bool) {
 	if st.layout == nil {
 		return
 	}
-	localX := x - n.X - inputPad + st.scrollX
 	localY := y - n.Y - inputTopPad + st.scrollY
+	line := 0
+	if st.layout.lineH > 0 {
+		line = int(localY / st.layout.lineH)
+	}
+	localX := x - n.X - inputPad - editorAlignOffset(n, st.layout, line) + st.scrollX
 	if extend {
 		viewW := n.W - 2*inputPad
 		if viewW > 0 {

@@ -33,6 +33,7 @@ const (
 //	dismiss      点击遮罩是否关闭，默认 true；确认框可设 false
 //	closeOnEnter Enter 是否关闭，默认 false
 //	width        卡片宽度，默认 400
+//	padding/gap/radius  Optional card geometry, including explicit zero values.
 func Dialog(parts ...any) *runtime.VNode {
 	n := runtime.H("dialog", parts...)
 	if n.Attrs == nil {
@@ -63,7 +64,7 @@ func Dialog(parts ...any) *runtime.VNode {
 				return true
 			}
 		}
-		// 文字、退格和方向键交给卡片里获得焦点的输入框。
+		// 输入与 Tab 焦点切换交给卡片里的控件和框架。
 		if dialogKeyForField(e) {
 			return false
 		}
@@ -85,12 +86,19 @@ func Dialog(parts ...any) *runtime.VNode {
 	return n
 }
 
+// Drawer puts its content in a full-height panel on the left of a modal backdrop.
+func Drawer(parts ...any) *runtime.VNode {
+	n := Dialog(parts...)
+	n.Attrs["drawer"] = true
+	return n
+}
+
 func dialogKeyForField(e runtime.KeyEvent) bool {
 	if e.Char != 0 && !e.Ctrl && !e.Alt {
 		return true
 	}
 	switch e.Key {
-	case runtime.KeyBackspace, runtime.KeyDelete, runtime.KeyLeft, runtime.KeyRight,
+	case runtime.KeyTab, runtime.KeyBackspace, runtime.KeyDelete, runtime.KeyLeft, runtime.KeyRight,
 		runtime.KeyHome, runtime.KeyEnd, runtime.KeyUp, runtime.KeyDown:
 		return true
 	case runtime.KeyA, runtime.KeyC, runtime.KeyV, runtime.KeyX, runtime.KeyZ, runtime.KeyY:
@@ -174,6 +182,12 @@ func layoutDialog(ctx renderer.Context, n *runtime.VNode, x, y, w, h float32, st
 	user, _ := n.Attrs["_body"].([]*runtime.VNode)
 
 	cardW := dialogCardWidth(n, w)
+	if renderer.AttrBool(n, "drawer") {
+		panel := VStack(runtime.Props{Style: runtime.Style{Align: runtime.Stretch}, OnClick: func() {}}, user)
+		renderer.LayoutNode(ctx, panel, x, y, cardW, h, style, th)
+		n.Children = []*runtime.VNode{panel}
+		return
+	}
 	kids := make([]*runtime.VNode, 0, 4)
 	if title := renderer.AttrString(n, "title"); title != "" {
 		kids = append(kids, runtime.Text(runtime.Props{
@@ -208,12 +222,18 @@ func layoutDialog(ctx renderer.Context, n *runtime.VNode, x, y, w, h float32, st
 	if cardID != "" {
 		cardID += "-card"
 	}
+	pad := dialogPad
+	if w < 480 || h < 320 {
+		pad = 12
+	}
+	pad = dialogDimension(n, "padding", pad)
 	card := VStack(runtime.Props{
 		Style: runtime.Style{
 			Width:      cardW,
-			Padding:    dialogPad,
-			Gap:        dialogGap,
-			Radius:     dialogRadius,
+			Padding:    pad,
+			Gap:        dialogDimension(n, "gap", dialogGap),
+			Radius:     dialogDimension(n, "radius", dialogRadius),
+			Align:      runtime.Stretch,
 			Background: dialogCardBG(th),
 			Border:     dialogCardBorder(th),
 		},
@@ -237,6 +257,20 @@ func layoutDialog(ctx renderer.Context, n *runtime.VNode, x, y, w, h float32, st
 	}
 	renderer.LayoutNode(ctx, card, cx, cy, cw, ch, style, th)
 	n.Children = []*runtime.VNode{card}
+}
+
+func dialogDimension(n *runtime.VNode, key string, fallback float32) float32 {
+	switch v := renderer.Attr(n, key).(type) {
+	case float32:
+		if v >= 0 {
+			return v
+		}
+	case int:
+		if v >= 0 {
+			return float32(v)
+		}
+	}
+	return fallback
 }
 
 func paintDialog(ctx renderer.Context, n *runtime.VNode, style renderer.TextStyle, th theme.Theme) {
@@ -267,6 +301,9 @@ func dialogMuted(th theme.Theme) runtime.Color {
 }
 
 func dialogCardBG(th theme.Theme) runtime.Color {
+	if renderer.ColorSet(th.Surface) {
+		return th.Surface
+	}
 	if th.Dark {
 		if renderer.ColorSet(th.Titlebar) {
 			return th.Titlebar

@@ -133,7 +133,15 @@ func createTextFormat(dwrite com, family *uint16, size float32, weight, fontStyl
 	if hresult(hr).failed() || format == 0 {
 		return 0, fmt.Errorf("github.com/goedui/goed/ui: CreateTextFormat 失败: %v", hresult(hr))
 	}
-	syscall.SyscallN(format.slot(idxSetWordWrapping), uintptr(format), uintptr(dwriteWordWrappingCharacter))
+	hr, _, _ = syscall.SyscallN(format.slot(idxSetWordWrapping), uintptr(format), uintptr(dwriteWordWrappingCharacter))
+	if hresult(hr).failed() {
+		// Windows 7 supports only WRAP and NO_WRAP.
+		hr, _, _ = syscall.SyscallN(format.slot(idxSetWordWrapping), uintptr(format), uintptr(dwriteWordWrappingWrap))
+		if hresult(hr).failed() {
+			release(format)
+			return 0, fmt.Errorf("github.com/goedui/goed/ui: SetWordWrapping 失败: %v", hresult(hr))
+		}
+	}
 	return format, nil
 }
 

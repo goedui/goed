@@ -121,6 +121,11 @@ func measureFlow(ctx Context, nodes []*runtime.VNode, maxW, maxH float32, style 
 // 测量与布局必须共用这一套分配规则：测量靠它决定「按多宽量高」（换行文本的高度
 // 取决于给了多宽），布局靠它决定「摆在哪、摆多宽」。两边各算各的就会量一行画两行。
 func Distribute(natural, flex []float32, gap, innerW float32) ([]float32, float32) {
+	return DistributeInto(make([]float32, len(natural)), natural, flex, gap, innerW)
+}
+
+// DistributeInto reuses the caller's scratch space; dst may alias natural.
+func DistributeInto(dst, natural, flex []float32, gap, innerW float32) ([]float32, float32) {
 	n := len(natural)
 	if n == 0 {
 		return nil, innerW
@@ -140,7 +145,7 @@ func Distribute(natural, flex []float32, gap, innerW float32) ([]float32, float3
 	if extra < 0 {
 		shrink, extra = -extra, 0
 	}
-	widths := make([]float32, n)
+	widths := dst[:n]
 	for i := 0; i < n; i++ {
 		cw := natural[i]
 		f := float32(0)
@@ -166,16 +171,14 @@ func Distribute(natural, flex []float32, gap, innerW float32) ([]float32, float3
 	return widths, extra
 }
 
-// InnerWidth 返回节点「最终会拿到」的内容宽度。
-//
-// 为什么要单独一个函数：Style.Width 是控件自己的 Measure 跑完之后，由 applySize
-// 覆盖上去的（见 measureNode 的收尾）。所以控件在度量子节点时不能直接拿父级给的
-// maxW —— 那个值可能比自己最终的宽度大得多，子节点会按一个偏大的宽度量高：
-// 换行文本量出偏少的行数，布局时才按真实宽度画出更多行，多出来的部分溢出。
+// InnerWidth 在测量子节点前应用 Width、MaxWidth 和 padding，保证换行高度与布局一致。
 func InnerWidth(n *runtime.VNode, maxW float32) float32 {
 	w := maxW
 	if n != nil && n.Style.Width > 0 {
 		w = n.Style.Width
+	}
+	if n != nil && n.Style.MaxWidth > 0 && (w <= 0 || w > n.Style.MaxWidth) {
+		w = n.Style.MaxWidth
 	}
 	var pad float32
 	if n != nil {
@@ -265,13 +268,7 @@ func layoutPadded(ctx Context, n *runtime.VNode, style TextStyle, th theme.Theme
 }
 
 func layoutFlow(ctx Context, nodes []*runtime.VNode, x, y, w, h float32, style TextStyle, th theme.Theme) {
-	var visible []*runtime.VNode
-	for _, c := range nodes {
-		if c != nil {
-			visible = append(visible, c)
-		}
-	}
-	placeFlow(ctx, nil, visible, x, y, w, h, style, th)
+	placeFlow(ctx, nil, nodes, x, y, w, h, style, th)
 }
 
 func expandComponent(n *runtime.VNode) {

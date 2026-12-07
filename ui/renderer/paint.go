@@ -80,6 +80,7 @@ func paintLaidOutNode(ctx Context, n *runtime.VNode, style TextStyle, th theme.T
 		// 文本节点自己写了 Align 才算数：盒子比文字宽时（显式宽度 / 被撑满 /
 		// layoutFlow 给的整行宽），文字按它对齐；否则行为与从前完全一致。
 		st.Align = TextAlign(n.Style, st.Align)
+		st.VAlign = textAlign(n.Style.VAlign, st.VAlign)
 		pad := n.Style.Padding
 		h := n.H - 2*pad
 		if h <= 0 {

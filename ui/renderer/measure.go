@@ -2,6 +2,7 @@ package renderer
 
 import (
 	"fmt"
+	"strings"
 	"sync"
 )
 
@@ -15,13 +16,14 @@ import (
 // 测试进程会造多个假 Context，各自测量公式不同，不能互相串。
 
 type measureKey struct {
-	text   string
-	limit  float32
-	family string
-	size   float32
-	weight int
-	italic bool
-	nowrap bool
+	text    string
+	limit   float32
+	family  string
+	size    float32
+	spacing float32
+	weight  int
+	italic  bool
+	nowrap  bool
 }
 
 var (
@@ -34,12 +36,14 @@ var (
 // measureCacheCap 是缓存条数上限。超了丢最早的四分之一：文本测量是幂等的，
 // 丢了只是重算一次，不会算错。
 const measureCacheCap = 4096
+const maxMeasureTextBytes = 1024
 
 // ResetMeasureCache 清空文本测量缓存。PaintTree 换后端时会自动调用；
 // 测试想从冷缓存开始也可以自己调。
 func ResetMeasureCache() {
 	measureMu.Lock()
 	measureCache = map[measureKey][2]float32{}
+	clear(measureOrder)
 	measureOrder = measureOrder[:0]
 	measureMu.Unlock()
 }
@@ -65,14 +69,19 @@ func measureTextCached(ctx Context, text string, limit float32, style TextStyle)
 	if ctx == nil {
 		return 0, 0
 	}
+	// Avoid retaining large streamed documents in a cache intended for UI labels.
+	if len(text) > maxMeasureTextBytes {
+		return ctx.MeasureText(text, limit, style)
+	}
 	k := measureKey{
-		text:   text,
-		limit:  limit,
-		family: style.FontFamily,
-		size:   style.FontSize,
-		weight: style.Weight,
-		italic: style.Italic,
-		nowrap: style.NoWrap,
+		text:    text,
+		limit:   limit,
+		family:  style.FontFamily,
+		size:    style.FontSize,
+		spacing: style.LineSpacing,
+		weight:  style.Weight,
+		italic:  style.Italic,
+		nowrap:  style.NoWrap,
 	}
 	measureMu.Lock()
 	if v, ok := measureCache[k]; ok {
@@ -91,8 +100,11 @@ func measureTextCached(ctx Context, text string, limit float32, style TextStyle)
 			for _, old := range measureOrder[:drop] {
 				delete(measureCache, old)
 			}
-			measureOrder = append(measureOrder[:0], measureOrder[drop:]...)
+			left := copy(measureOrder, measureOrder[drop:])
+			clear(measureOrder[left:])
+			measureOrder = measureOrder[:left]
 		}
+		k.text = strings.Clone(k.text)
 		measureCache[k] = [2]float32{w, h}
 		measureOrder = append(measureOrder, k)
 	}

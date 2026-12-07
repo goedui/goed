@@ -63,7 +63,7 @@ func Select(parts ...any) *runtime.VNode {
 				}
 				return
 			}
-			next := !selectIsOpen(id)
+			next := !open
 			SetSelectOpen(id, next)
 			if fn := onBool(n, "onOpen"); fn != nil {
 				fn(next)

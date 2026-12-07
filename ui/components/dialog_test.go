@@ -34,6 +34,19 @@ import (
 // dialogCtx 是 layoutDialog / paintDialog 的常用画布。
 func dialogCtx() *mockContext { return &mockContext{w: 1000, h: 800} }
 
+func TestDialogExplicitZeroPaddingPreservesFullWidthBody(t *testing.T) {
+	n := Dialog(runtime.Props{ID: "settings-test"}, VStack(runtime.Props{ID: "settings-body", Style: runtime.Style{Height: 500, Align: runtime.Stretch}}, Box(runtime.Props{ID: "settings-header", Style: runtime.Style{Height: 40}}), Box(runtime.Props{Style: runtime.Style{Flex: 1}}), Box(runtime.Props{ID: "settings-footer", Style: runtime.Style{Height: 52}})))
+	n.Attrs["padding"] = float32(0)
+	n.Attrs["gap"] = float32(0)
+	n.Attrs["width"] = float32(800)
+	renderer.PaintTree(dialogCtx(), []*runtime.VNode{n}, theme.Dark)
+	body := runtime.FindByID([]*runtime.VNode{n}, "settings-body")
+	footer := runtime.FindByID([]*runtime.VNode{n}, "settings-footer")
+	if body == nil || footer == nil || body.W != 800 || body.H != 500 || footer.Y+footer.H != body.Y+body.H {
+		t.Fatalf("fixed footer layout: body=%+v footer=%+v", body, footer)
+	}
+}
+
 // TestDialogSwallowsEveryKeyDown 钉住「按键一律吞掉」这条规则，以及它的唯一例外。
 func TestDialogSwallowsEveryKeyDown(t *testing.T) {
 	cases := []struct {

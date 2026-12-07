@@ -27,6 +27,7 @@ const (
 	KeyN         = 0x4E
 	KeyO         = 0x4F
 	KeyP         = 0x50
+	KeyR         = 0x52
 	KeyS         = 0x53
 	KeyT         = 0x54
 	KeyV         = 0x56
@@ -35,6 +36,8 @@ const (
 	KeyY         = 0x59
 	KeyZ         = 0x5A
 	KeyF1        = 0x70
+	KeyF2        = 0x71
+	KeyF3        = 0x72
 	KeyF11       = 0x7A
 )
 
@@ -81,6 +84,11 @@ func DispatchKey(nodes []*VNode, e KeyEvent) bool {
 			return true
 		}
 	}
+	tab := isFocusTab(e)
+	var trapped bool
+	if tab {
+		nodes, trapped = tabFocusScope(nodes)
+	}
 	if handle := focusedKeyHandler(nodes); handle != nil {
 		if handle(e) {
 			return true
@@ -103,6 +111,9 @@ func DispatchKey(nodes []*VNode, e KeyEvent) bool {
 		}
 		return false
 	})
+	if !handled && tab {
+		return moveInputFocus(nodes, e.Shift) || trapped
+	}
 	return handled
 }
 

@@ -73,7 +73,11 @@ func layoutVStack(ctx renderer.Context, n *runtime.VNode, x, y, w, h float32, st
 		iw, ih float32
 		flex   float32
 	}
-	items := make([]item, 0, len(n.Children))
+	var scratch [16]item
+	items := scratch[:0]
+	if len(n.Children) > len(scratch) {
+		items = make([]item, 0, len(n.Children))
+	}
 	var contentH, flexSum float32
 	for _, c := range n.Children {
 		if c == nil {

@@ -1,6 +1,7 @@
 package components
 
 import (
+	"math"
 	"testing"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 func TestSwitchBasics(t *testing.T) {
 	runtime.SetFocus("")
 	ResetSwitchAnim("sw-basic")
+	t.Cleanup(func() { ResetSwitchAnim("sw-basic") })
 	ctx := &mockContext{w: 200, h: 100}
 	got := []bool{}
 	n := Switch(runtime.Props{
@@ -21,7 +23,7 @@ func TestSwitchBasics(t *testing.T) {
 		Value:    false,
 		Label:    "测试开关",
 		OnBG:     "#38D684",
-		OffBG:    "#3A3A3C",
+		OffBG:    runtime.RGB(0x3A, 0x3A, 0x3C),
 		Knob:     "#171718",
 		OnChange: func(v bool) { got = append(got, v) },
 	})
@@ -68,7 +70,46 @@ func TestSwitchBasics(t *testing.T) {
 	if diff(onKnob.c, renderer.RGB(0x17, 0x17, 0x18)) > 0.02 {
 		t.Fatalf("滑块颜色应可覆盖：%+v", onKnob.c)
 	}
-	ResetSwitchAnim("sw-basic")
+}
+
+func TestSwitchOffContrastWithTransparentSeparator(t *testing.T) {
+	luminance := func(c renderer.Color) float64 {
+		linear := func(value float32) float64 {
+			v := float64(value)
+			if v <= 0.04045 {
+				return v / 12.92
+			}
+			return math.Pow((v+0.055)/1.055, 2.4)
+		}
+		return .2126*linear(c.R) + .7152*linear(c.G) + .0722*linear(c.B)
+	}
+	for _, th := range []theme.Theme{theme.Light, theme.Dark} {
+		t.Run(th.Name, func(t *testing.T) {
+			id := "sw-off-" + th.Name
+			t.Cleanup(func() { ResetSwitchAnim(id) })
+			th.Separator = runtime.RGBA(255, 255, 255, 1)
+			ctx := &mockContext{w: 200, h: 100}
+			n := Switch(runtime.Props{ID: id, OffBG: runtime.Color{}})
+			renderer.PaintTree(ctx, []*runtime.VNode{n}, th)
+			if len(ctx.rounds) < 2 {
+				t.Fatal("expected an off track and thumb")
+			}
+			track, knob := ctx.rounds[0].c, ctx.rounds[len(ctx.rounds)-1].c
+			if track.A != 1 || knob.A != 1 {
+				t.Fatal("the default off track and thumb should be opaque")
+			}
+			for part, c := range map[string]renderer.Color{
+				"background": renderer.ColorFrom(th.Background),
+				"dialog":     renderer.ColorFrom(th.Titlebar),
+				"thumb":      knob,
+			} {
+				a, b := luminance(track)+.05, luminance(c)+.05
+				if ratio := max(a, b) / min(a, b); ratio < 3 {
+					t.Errorf("off track contrast against %s = %.2f, want at least 3:1", part, ratio)
+				}
+			}
+		})
+	}
 }
 
 // TestSwitchAnimates 状态翻转后滑块位置在若干帧里单调推进（不是一步到位）。

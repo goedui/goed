@@ -24,22 +24,29 @@ import (
 //	})
 
 type (
-	VNode           = runtime.VNode
-	ComponentDef    = runtime.ComponentDef
-	SetupContext    = runtime.SetupContext
-	Props           = runtime.Props
-	Style           = runtime.Style
-	Color           = runtime.Color
-	Theme           = theme.Theme
-	App             = app.App
-	KeyEvent        = runtime.KeyEvent
-	KeyEventHandler = runtime.KeyHandler
-	Dispatcher      = runtime.Dispatcher
-	Menu            = components.Menu
-	MenuItem        = components.MenuItem
-	MenuRow         = components.MenuRow
-	TextRun         = components.TextRun
-	Tab             = components.Tab
+	VNode              = runtime.VNode
+	ComponentDef       = runtime.ComponentDef
+	SetupContext       = runtime.SetupContext
+	Props              = runtime.Props
+	Style              = runtime.Style
+	Color              = runtime.Color
+	Theme              = theme.Theme
+	App                = app.App
+	KeyEvent           = runtime.KeyEvent
+	KeyEventHandler    = runtime.KeyHandler
+	CompositionHandler = runtime.CompositionHandler
+	TextInputHandler   = runtime.TextInputHandler
+	Dispatcher         = runtime.Dispatcher
+	Menu               = components.Menu
+	MenuItem           = components.MenuItem
+	MenuRow            = components.MenuRow
+	TextRun            = components.TextRun
+	TextHighlight      = runtime.TextHighlight
+	PaintContext       = renderer.Context
+	PaintColor         = renderer.Color
+	PaintTextStyle     = renderer.TextStyle
+	Tab                = components.Tab
+	RadioOption        = components.RadioOption
 	// 视觉效果参数（挂在 Props 上，A==0 / nil 表示不启用）。
 	GradientFill = runtime.GradientFill
 	ShadowStyle  = runtime.ShadowStyle
@@ -97,6 +104,7 @@ const (
 	KeyN         = runtime.KeyN
 	KeyO         = runtime.KeyO
 	KeyP         = runtime.KeyP
+	KeyR         = runtime.KeyR
 	KeyS         = runtime.KeyS
 	KeyT         = runtime.KeyT
 	KeyV         = runtime.KeyV
@@ -105,6 +113,8 @@ const (
 	KeyY         = runtime.KeyY
 	KeyZ         = runtime.KeyZ
 	KeyF1        = runtime.KeyF1
+	KeyF2        = runtime.KeyF2
+	KeyF3        = runtime.KeyF3
 	KeyF11       = runtime.KeyF11
 )
 
@@ -196,9 +206,21 @@ func Textarea(parts ...any) *VNode {
 	return components.Textarea(parts...)
 }
 
+// CodeEditor adds line numbers and syntax colors to the native text editor.
+func CodeEditor(p Props, language string) *VNode { return components.CodeEditor(p, language) }
+
+type CodeEditorOptions = components.CodeEditorOptions
+
+func CodeEditorWith(p Props, options CodeEditorOptions) *VNode {
+	return components.CodeEditorWith(p, options)
+}
+
 func Scroll(parts ...any) *VNode {
 	return components.Scroll(parts...)
 }
+
+// HorizontalScrollbar renders a classic horizontal scrollbar for the overflow ID in Anchor.
+func HorizontalScrollbar(p Props) *VNode { return components.HorizontalScrollbar(p) }
 
 func ScrollOffset(id string) float32       { return components.ScrollOffset(id) }
 func SetScrollOffset(id string, v float32) { components.SetScrollOffset(id, v) }
@@ -224,6 +246,9 @@ func FindByID(nodes []*VNode, id string) *VNode {
 }
 func LayoutRoot() []*VNode { return renderer.LayoutRoot() }
 
+// PointerPosition returns the last pointer location in client DIP coordinates.
+func PointerPosition() (x, y float32) { return renderer.PointerPos() }
+
 func Switch(parts ...any) *VNode {
 	return components.Switch(parts...)
 }
@@ -236,6 +261,9 @@ func Slider(p Props, min, max, step float64) *VNode {
 func Checkbox(parts ...any) *VNode {
 	return components.Checkbox(parts...)
 }
+
+// RadioGroup presents a single choice as a horizontal segmented control.
+func RadioGroup(parts ...any) *VNode { return components.RadioGroup(parts...) }
 
 func Empty(parts ...any) *VNode {
 	return components.Empty(parts...)
@@ -312,9 +340,17 @@ func FocusedCaretRect() (x, y, w, h float32, ok bool) { return components.Focuse
 
 func MoveCaret(n *VNode, line, col int) { components.MoveCaret(n, line, col) }
 
+// MoveCaretAt places the caret at the closest glyph to a point inside an editor.
+func MoveCaretAt(n *VNode, x, y float32) { components.MoveCaretAt(n, x, y) }
+
 func SelectedRange(n *VNode) (from, to int, has bool) { return components.SelectedRange(n) }
 
 func SelectRange(n *VNode, from, to int) { components.SelectRange(n, from, to) }
+
+// ReplaceRange replaces a UTF-8 byte range as one undoable edit, preserving focus.
+func ReplaceRange(n *VNode, from, to int, text string) bool {
+	return components.ReplaceRange(n, from, to, text)
+}
 
 func SelectAll(n *VNode) { components.SelectAll(n) }
 
@@ -342,6 +378,9 @@ func Tooltip(parts ...any) *VNode {
 func Dialog(parts ...any) *VNode {
 	return components.Dialog(parts...)
 }
+
+// Drawer shows a modal panel along the left edge, using Dialog's close behavior.
+func Drawer(parts ...any) *VNode { return components.Drawer(parts...) }
 
 // ContextMenu 右键面板：铺满父级的无色遮罩 + 一张按 atX/atY 摆的菜单卡片。
 // 挂在节点（或它的祖先）的 OnContextMenu 回调里，用指针坐标构造它即可。
@@ -371,6 +410,14 @@ func NewUIDispatcher() *Dispatcher {
 
 func CreateApp(root *ComponentDef) *App {
 	return app.CreateApp(root)
+}
+
+// OpenPath opens a file or folder with the operating system's associated application.
+func OpenPath(path string) error {
+	if platform.OpenPath == nil {
+		return errors.New("当前平台不支持打开关联程序")
+	}
+	return platform.OpenPath(path)
 }
 
 func OpenFile(title, filter string) (string, bool, error) {
@@ -444,6 +491,14 @@ func ClipboardGet() string {
 		return ""
 	}
 	return platform.ClipboardGet()
+}
+
+// ClipboardImage returns the image on the system clipboard as PNG bytes.
+func ClipboardImage() ([]byte, bool) {
+	if platform.ClipboardImage == nil {
+		return nil, false
+	}
+	return platform.ClipboardImage()
 }
 
 func ToggleMaximize() bool {

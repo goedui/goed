@@ -40,6 +40,8 @@ type Style struct {
 	Weight         int
 	Align          string
 	Justify        string
+	// VAlign controls vertical alignment inside a Text node's content box.
+	VAlign string
 	// Overflow 同时作用于两轴，对应 CSS overflow。空字符串是 visible。
 	// OverflowX / OverflowY 非空时盖过这一轴。visible | hidden | auto | scroll。
 	Overflow  string

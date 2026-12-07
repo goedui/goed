@@ -39,6 +39,7 @@ type Options struct {
 	RightPointer     func(x, y float32, down bool)
 	Key              func(key int, char rune, down, ctrl, shift, alt bool)
 	Wheel            func(x, y, delta float32)
+	CtrlWheel        func(x, y, delta float32)
 	Composition      func(text string, cursor int) bool
 	Caret            func() (x, y, w, h float32, ok bool)
 	BindRequestFrame func(fn func())
@@ -433,13 +434,20 @@ func (h *host) onButton(ev *[xevSize]byte, down bool) {
 	h.rootY = *(*int32)(unsafe.Pointer(&ev[offBtnRootY]))
 
 	if btn == 4 || btn == 5 {
-		if down && h.opts.Wheel != nil {
+		if down {
 			delta := float32(1)
 			if btn == 5 {
 				delta = -1
 			}
 			x, y := h.toDIP(px, py)
-			h.opts.Wheel(x, y, delta)
+			state := *(*uint32)(unsafe.Pointer(&ev[offBtnState]))
+			if state&controlMask != 0 {
+				if h.opts.CtrlWheel != nil {
+					h.opts.CtrlWheel(x, y, delta)
+				}
+			} else if h.opts.Wheel != nil {
+				h.opts.Wheel(x, y, delta)
+			}
 			h.dirty = true
 		}
 		return

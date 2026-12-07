@@ -167,6 +167,72 @@ func TestItemMenuKeyboardMovesSelection(t *testing.T) {
 	}
 }
 
+func TestItemMenuKeyboardCanHighlightWithoutSelecting(t *testing.T) {
+	var highlighted, selected string
+	ctx := &mockContext{w: 1282, h: 858}
+	panel, _ := paintItemMenuAgainstTrigger(t, ctx, 828, 74, 26, runtime.Props{
+		Items:       testMenuRows(),
+		OnSelect:    func(id string) { selected = id },
+		OnHighlight: func(id string) { highlighted = id },
+	})
+	runtime.DispatchKey([]*runtime.VNode{panel}, runtime.KeyEvent{Key: runtime.KeyDown, Down: true})
+	if highlighted != "debug" {
+		t.Errorf("highlighted = %q, want debug", highlighted)
+	}
+	if selected != "" {
+		t.Errorf("keyboard navigation selected %q", selected)
+	}
+}
+
+func TestItemMenuCustomKeyHandlesTabBeforeFocusTrap(t *testing.T) {
+	previous := runtime.FocusedID()
+	runtime.SetFocus("composer")
+	t.Cleanup(func() { runtime.SetFocus(previous) })
+	calls := 0
+	ctx := &mockContext{w: 1282, h: 858}
+	panel, _ := paintItemMenuAgainstTrigger(t, ctx, 828, 74, 26, runtime.Props{
+		Items: testMenuRows(),
+		OnKeyDown: func(e runtime.KeyEvent) bool {
+			if e.Down && e.Key == runtime.KeyTab && e.Char == 0 {
+				calls++
+				return true
+			}
+			return false
+		},
+	})
+	if !runtime.DispatchKey([]*runtime.VNode{panel}, runtime.KeyEvent{Key: runtime.KeyTab, Down: true}) || calls != 1 {
+		t.Fatalf("Tab should reach the menu callback once: calls=%d", calls)
+	}
+	if runtime.FocusedID() != "composer" {
+		t.Fatal("custom completion moved input focus")
+	}
+}
+
+func TestItemMenuNavigationIgnoresModifiedKeysAndCharacterEcho(t *testing.T) {
+	calls := 0
+	ctx := &mockContext{w: 1282, h: 858}
+	panel, _ := paintItemMenuAgainstTrigger(t, ctx, 828, 74, 26, runtime.Props{
+		Items:       testMenuRows(),
+		OnHighlight: func(string) { calls++ },
+		OnClose:     func() { calls++ },
+	})
+	handle := panel.Attrs["onKeyDown"].(runtime.KeyHandler)
+	for _, e := range []runtime.KeyEvent{
+		{Key: runtime.KeyDown},
+		{Key: runtime.KeyDown, Down: true, Shift: true},
+		{Key: runtime.KeyUp, Down: true, Ctrl: true},
+		{Key: runtime.KeyDown, Down: true, Alt: true},
+		{Key: runtime.KeyEscape, Down: true, Char: '\x1b'},
+	} {
+		if handle(e) {
+			t.Errorf("menu consumed an editor key: %+v", e)
+		}
+	}
+	if calls != 0 {
+		t.Fatalf("ignored events invoked menu callbacks %d times", calls)
+	}
+}
+
 // TestItemMenuEscapeCloses Esc 关面板。
 func TestItemMenuEscapeCloses(t *testing.T) {
 	closed := 0

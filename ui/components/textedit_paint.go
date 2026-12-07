@@ -12,6 +12,35 @@ import (
 	"github.com/goedui/goed/ui/theme"
 )
 
+func editorTextAlign(n *runtime.VNode) renderer.Align {
+	switch renderer.AttrString(n, "textalign") {
+	case "ctr", "center":
+		return renderer.AlignCenter
+	case "r", "end", "right":
+		return renderer.AlignEnd
+	default:
+		return renderer.AlignStart
+	}
+}
+
+func editorAlignOffset(n *runtime.VNode, lay *inputLayout, line int) float32 {
+	if n == nil || lay == nil || line < 0 {
+		return 0
+	}
+	align := editorTextAlign(n)
+	if align == renderer.AlignStart {
+		return 0
+	}
+	free := n.W - 2*inputPad - lay.pointAtLineEnd(line).x
+	if free <= 0 {
+		return 0
+	}
+	if align == renderer.AlignCenter {
+		return free / 2
+	}
+	return free
+}
+
 // drawEditorText 按固定行距逐行画。一次把多行交给后端时，它用自己的行距，
 // 和光标的行距差零点几像素，换行越多差得越多。
 func drawEditorText(ctx renderer.Context, text string, x, y, w, h, lineH float32, style renderer.TextStyle) {
@@ -126,7 +155,9 @@ func paintEditable(ctx renderer.Context, n *runtime.VNode, style renderer.TextSt
 	if r <= 0 {
 		r = 8
 	}
-	ctx.FillRoundedRect(n.X, n.Y, n.W, n.H, r, bg)
+	if !renderer.AttrBool(n, "transparent") {
+		ctx.FillRoundedRect(n.X, n.Y, n.W, n.H, r, bg)
+	}
 	if !renderer.AttrBool(n, "borderless") {
 		renderer.StrokeRounded(ctx, n.X, n.Y, n.W, n.H, r, 1, border)
 	}
@@ -148,6 +179,14 @@ func paintEditable(ctx renderer.Context, n *runtime.VNode, style renderer.TextSt
 	textStyle := style
 	textStyle.Color = fg
 	textStyle.NoWrap = nowrap
+	textStyle.Align = editorTextAlign(n)
+	textStyle.Italic = renderer.AttrBool(n, "italic")
+	if spacing, ok := renderer.Attr(n, "lineSpacing").(float32); ok && spacing > 0 {
+		textStyle.LineSpacing = spacing
+	}
+	if renderer.AttrBool(n, "transparentText") {
+		textStyle.Color.A = 0
+	}
 	// 纵向位置一律由组件自己算好（见下面 textY 那段），后端只负责从给定的
 	// 起点往下画，所以这里固定顶对齐，不依赖各后端对 VAlign 的实现。
 	textStyle.VAlign = renderer.AlignStart
@@ -158,6 +197,9 @@ func paintEditable(ctx renderer.Context, n *runtime.VNode, style renderer.TextSt
 		layoutW = 0 // 0 表示不折行，只在硬换行处断行
 	}
 	lay := layoutText(ctx, st, body, layoutW, textStyle)
+	if lay.fontFamily != "" {
+		textStyle.FontFamily = lay.fontFamily
+	}
 	// 绘制行距跟光标同一格。web 按这个行高的 0.8 落基线。
 	if lay != nil && lay.lineH > 0 {
 		textStyle.LineSpacing = lay.lineH
@@ -211,26 +253,16 @@ func paintEditable(ctx renderer.Context, n *runtime.VNode, style renderer.TextSt
 
 	ctx.PushClip(n.X+1, n.Y+1, n.W-2, n.H-2)
 
-	// 文本块在框内的纵向起点：单行居中，多行顶对齐并跟随滚动偏移。
-	//
-	// 自己算，不把 VAlign=Center 丢给后端：光标、选区、组合串下划线都要用同一个
-	// 起点，交给后端居中就等于「后端按它的行高居中一次 + 组件按 lay.lineH 摆光标
-	// 一次」，两边行高差一点光标就和文字错开。
-	//
-	// 以前走的就是后者，而且盒子还传成 n.H-2*inputTopPad，文字整体偏高 5px（无头
-	// Chrome 逐行量过：框 144..181，墨迹 151..164，中心差 5.0px）。
+	// Text, selection and caret share one origin. Compact single-line fields
+	// center the full line box; multiline padding must not push it downward.
 	textH := float32(lay.maxLine+1) * lay.lineH
 	textY := n.Y + inputTopPad - scroll
 	if !opt.multiline {
-		textY = n.Y + (n.H-textH)/2 - scroll
-		// 内容比框还高时（单行框里被粘进多行文本）别顶出上边框。
-		if minY := n.Y + inputTopPad - scroll; textY < minY {
-			textY = minY
-		}
+		textY = n.Y + max(float32(1), (n.H-textH)/2) - scroll
 	}
 
 	drawW := wrapW
-	if nowrap {
+	if nowrap && textStyle.Align == renderer.AlignStart {
 		end := lay.pointAtLineEnd(0)
 		if end.x+2 > drawW {
 			drawW = end.x + 2
@@ -239,6 +271,10 @@ func paintEditable(ctx renderer.Context, n *runtime.VNode, style renderer.TextSt
 	drawBody := body
 	drawY := textY
 	drawH := n.H - 2*inputTopPad
+	if !opt.multiline {
+		// DirectWrite clips to this rectangle in addition to the outer border.
+		drawH = max(drawH, textH)
+	}
 	if opt.multiline && lay.lineH > 0 && body != "" {
 		startLine := int(scroll / lay.lineH)
 		if startLine < 0 {
@@ -273,9 +309,10 @@ func paintEditable(ctx renderer.Context, n *runtime.VNode, style renderer.TextSt
 		drawY = n.Y + inputTopPad + float32(startLine)*lay.lineH - scroll
 		drawH = n.H + lay.lineH
 	}
-	if opt.multiline {
+	paintTextHighlights(ctx, n, st, lay, body, textStyle, textY, offsetX)
+	if opt.multiline && !paintCodeText(ctx, n, drawBody, n.X+inputPad-offsetX, drawY, drawW, drawH, lay.lineH, textStyle) {
 		drawEditorText(ctx, drawBody, n.X+inputPad-offsetX, drawY, drawW, drawH, lay.lineH, textStyle)
-	} else {
+	} else if !opt.multiline {
 		ctx.DrawText(drawBody, n.X+inputPad-offsetX, drawY, drawW, drawH, textStyle)
 	}
 
@@ -297,7 +334,7 @@ func paintEditable(ctx renderer.Context, n *runtime.VNode, style renderer.TextSt
 			}
 			if p.line != line {
 				if line >= 0 {
-					ctx.FillRect(n.X+inputPad+lineFrom-offsetX, textY+float32(line)*lay.lineH,
+					ctx.FillRect(n.X+inputPad+editorAlignOffset(n, lay, line)+lineFrom-offsetX, textY+float32(line)*lay.lineH,
 						lay.pointAtLineEnd(line).x-lineFrom, lay.lineH, sel)
 				}
 				line = p.line
@@ -306,7 +343,7 @@ func paintEditable(ctx renderer.Context, n *runtime.VNode, style renderer.TextSt
 		}
 		if line >= 0 {
 			endX := lay.pointAt(clampCaret(body, dTo)).x
-			ctx.FillRect(n.X+inputPad+lineFrom-offsetX, textY+float32(line)*lay.lineH,
+			ctx.FillRect(n.X+inputPad+editorAlignOffset(n, lay, line)+lineFrom-offsetX, textY+float32(line)*lay.lineH,
 				endX-lineFrom, lay.lineH, sel)
 		}
 	}
@@ -319,16 +356,16 @@ func paintEditable(ctx renderer.Context, n *runtime.VNode, style renderer.TextSt
 		underline := renderer.ColorFrom(th.Button)
 		y := textY + float32(startP.line+1)*lay.lineH - 2
 		if startP.line == endP.line {
-			ctx.FillRect(n.X+inputPad+startP.x, y, endP.x-startP.x, 1.5, underline)
+			ctx.FillRect(n.X+inputPad+editorAlignOffset(n, lay, startP.line)+startP.x, y, endP.x-startP.x, 1.5, underline)
 		} else {
-			ctx.FillRect(n.X+inputPad+startP.x, y, wrapW-startP.x, 1.5, underline)
-			ctx.FillRect(n.X+inputPad, textY+float32(endP.line+1)*lay.lineH-2, endP.x, 1.5, underline)
+			ctx.FillRect(n.X+inputPad+editorAlignOffset(n, lay, startP.line)+startP.x, y, wrapW-startP.x, 1.5, underline)
+			ctx.FillRect(n.X+inputPad+editorAlignOffset(n, lay, endP.line), textY+float32(endP.line+1)*lay.lineH-2, endP.x, 1.5, underline)
 		}
 	}
 
 	// 光标按字形在行盒里的位置下移，不贴行顶、也不在行盒里居中。
 	cp := lay.pointAt(st.displayCaretOffset())
-	cx := n.X + inputPad + cp.x - offsetX
+	cx := n.X + inputPad + editorAlignOffset(n, lay, cp.line) + cp.x - offsetX
 	cy, caretH := caretInLine(textY, cp.line, lay.lineH, textStyle.FontSize)
 	ctx.PopClip()
 
@@ -467,161 +504,4 @@ func caretInLine(textY float32, line int, lineH, fontSize float32) (cy, caretH f
 		}
 	}
 	return top + inset, bottom - inset
-}
-
-// paintSparseSelection 给大文档的可视行画选区。普通布局按 points 逐行画，
-// 稀疏布局没有 points，全选会选中但屏幕上没有高亮。
-func paintSparseSelection(ctx renderer.Context, n *runtime.VNode, th theme.Theme, st *editState, lay *inputLayout, body string, textStyle renderer.TextStyle, startLine, endLine int, offsetX, scroll float32) {
-	from, to, has := st.selRange()
-	if !has || lay == nil || lay.lineH <= 0 {
-		return
-	}
-	// body 是显示文本，选区端点是真实值偏移，先换算。
-	from = st.displayValueOffset(from)
-	to = st.displayValueOffset(to)
-	sel := renderer.ColorFrom(th.Button)
-	sel.A = 0.30
-	lineH := lay.lineH
-	for line := startLine; line < endLine; line++ {
-		lineFrom := lay.lineStart(line)
-		lineTo := lay.lineEnd(line)
-		if lineTo > lineFrom && lineTo <= len(body) && body[lineTo-1] == '\n' {
-			lineTo--
-		}
-		if lineTo < from || lineFrom > to {
-			continue
-		}
-		segFrom := lineFrom
-		if from > segFrom {
-			segFrom = from
-		}
-		segTo := lineTo
-		if to < segTo {
-			segTo = to
-		}
-		if segFrom >= segTo && lineTo < to {
-			continue
-		}
-		x0, _ := ctx.MeasureText(body[lineFrom:segFrom], 0, textStyle)
-		x1, _ := ctx.MeasureText(body[lineFrom:segTo], 0, textStyle)
-		if x1 < x0 {
-			x1 = x0
-		}
-		w := x1 - x0
-		if w < 2 && lineTo <= to {
-			w = 8
-		}
-		y := n.Y + inputTopPad + float32(line)*lineH - scroll
-		ctx.FillRect(n.X+inputPad+x0-offsetX, y, w, lineH, sel)
-	}
-}
-
-// notifyScroll 滚动偏移真正变了才回调 onScroll(y)。
-// 绘制是滚动偏移的必经之路——滚轮、光标跟随、SetTextareaScrollY 最后都要画
-// 一帧——所以挂在绘制出口就能覆盖全部滚动来源，调用方不必各自记得通知。
-func notifyScroll(n *runtime.VNode, st *editState) {
-	if st == nil || st.scrollY == st.notifiedScrollY {
-		return
-	}
-	st.notifiedScrollY = st.scrollY
-	if fn := onFloat(n, "onScroll"); fn != nil {
-		fn(st.scrollY)
-	}
-}
-
-func paintLargeEditable(ctx renderer.Context, n *runtime.VNode, style renderer.TextStyle, th theme.Theme, st *editState, lay *inputLayout, body string, textStyle renderer.TextStyle, focused, empty bool, fg renderer.Color, opt editPaint) {
-	// 打字 / 移动光标 / 翻页时把光标滚进可视范围——与 paintEditable 同一规则。
-	// 大文档走 sparse 落到这里，此前这半边没人做跟随：PageUp/PageDown 光标
-	// 翻页了，视图却纹丝不动，看起来就像「编辑区翻页没生效」。
-	scroll := st.scrollY
-	if opt.multiline && opt.scrollToCaret && st.scrollSync {
-		caret := clampCaret(body, st.displayCaretOffset())
-		caretTop := float32(lay.lineForOffset(caret)) * lay.lineH
-		viewH := n.H - 2*inputTopPad
-		if viewH > 0 {
-			if caretTop-scroll < 0 {
-				scroll = caretTop
-			}
-			if caretTop+lay.lineH-scroll > viewH {
-				scroll = caretTop + lay.lineH - viewH
-			}
-		}
-	}
-	st.scrollY = scroll
-	scroll = clampScrollY(st, n.H)
-	lineH := lay.lineH
-	if lineH <= 0 {
-		lineH = 18
-	}
-	startLine := int(scroll / lineH)
-	if startLine < 0 {
-		startLine = 0
-	}
-	if startLine > lay.maxLine {
-		startLine = lay.maxLine
-	}
-	visibleLines := int((n.H-2*inputTopPad)/lineH) + 2
-	if visibleLines < 2 {
-		visibleLines = 2
-	}
-	endLine := startLine + visibleLines
-	if endLine > lay.maxLine+1 {
-		endLine = lay.maxLine + 1
-	}
-	start := lay.lineStart(startLine)
-	end := len(body)
-	if endLine <= lay.maxLine {
-		end = lay.lineStart(endLine)
-	}
-	if start > len(body) {
-		start = len(body)
-	}
-	if end < start || end > len(body) {
-		end = len(body)
-	}
-
-	offsetX := st.scrollX
-	if opt.scrollToCaret && st.scrollSync {
-		caret := clampCaret(body, st.displayCaretOffset())
-		line := lay.lineForOffset(caret)
-		startOff := lay.lineStart(line)
-		if startOff > caret {
-			startOff = caret
-		}
-		caretX, _ := ctx.MeasureText(body[startOff:caret], 0, textStyle)
-		endX, _ := ctx.MeasureText(body[startOff:lay.lineEnd(line)], 0, textStyle)
-		offsetX = revealCaretX(st, caretX, endX, n.W-2*inputPad)
-		st.scrollX = offsetX
-		st.scrollSync = false
-	}
-	textY := n.Y + inputTopPad + float32(startLine)*lineH - scroll
-	ctx.PushClip(n.X+1, n.Y+1, n.W-2, n.H-2)
-	drawEditorText(ctx, body[start:end], n.X+inputPad-offsetX, textY, n.W-2*inputPad, n.H+lineH, lineH, textStyle)
-	paintSparseSelection(ctx, n, th, st, lay, body, textStyle, startLine, endLine, offsetX, scroll)
-
-	caret := clampCaret(body, st.displayCaretOffset())
-	caretLine := lay.lineForOffset(caret)
-	caretStart := lay.lineStart(caretLine)
-	if caretStart > caret {
-		caretStart = caret
-	}
-	caretX, _ := ctx.MeasureText(body[caretStart:caret], 0, textStyle)
-	cx := n.X + inputPad + caretX - offsetX
-	cy, caretH := caretInLine(n.Y+inputTopPad-scroll, caretLine, lineH, textStyle.FontSize)
-	st.caretRect = [4]float32{cx, cy, caretWidth, caretH}
-	st.caretOK = true
-	if focused && renderer.Enabled(n) && !renderer.AttrBool(n, "readonly") && blinkVisible() {
-		caretColor := style.Color
-		if caretColor.A == 0 {
-			caretColor = renderer.ColorFrom(th.Foreground)
-		}
-		if empty {
-			caretColor = fg
-		}
-		ctx.FillRect(cx, cy, caretWidth, caretH, caretColor)
-	}
-	ctx.PopClip()
-
-	paintEditorBars(ctx, n, th, st, lay, scroll, true)
-	notifyScroll(n, st)
 }

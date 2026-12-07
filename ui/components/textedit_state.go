@@ -37,9 +37,9 @@ const (
 	// 短一截 —— 系统的插入符、浏览器输入框、VS Code 都把下降部算进去。0.21
 	// 约等于常见西文字体的 descender，画完整个字身而不会吃掉下一行。
 	caretDescender = float32(0.21)
-	undoLimit    = 50
-	maxUndoBytes = 8 << 20 // 撤销/重做只存变化片段，这里再兜一层总字节预算
-	undoCoalesce = 500 * time.Millisecond
+	undoLimit      = 50
+	maxUndoBytes   = 8 << 20 // 撤销/重做只存变化片段，这里再兜一层总字节预算
+	undoCoalesce   = 500 * time.Millisecond
 	// LayoutDebug 只给测试看，生产环境到上限就停，避免长期运行无限增长。
 	layoutDebugLimit = 1024
 )
@@ -77,12 +77,13 @@ type editState struct {
 	contentW    float32
 	contentWFor string
 	// 滚动条拖动：0 没拖，1 竖，2 横。grab 是按下时指针相对滑块起点的距离。
-	barDrag    int
-	barGrab    float32
-	layout     *inputLayout
-	layouts    [2]*inputLayout
-	glyphW     map[rune]float32
-	glyphLineH float32
+	barDrag     int
+	barGrab     float32
+	layout      *inputLayout
+	layouts     [2]*inputLayout
+	layoutStyle layoutStyleKey
+	glyphW      map[rune]float32
+	glyphLineH  float32
 	// masked 表示 layout 建立在密码圆点上。布局偏移是显示文本偏移，
 	// 光标 / 选区 / 指针落点仍用真实值字节偏移，换算见下方 display 系列方法。
 	masked bool
@@ -99,6 +100,7 @@ type editSnap struct {
 	anchorAfter int
 	at          time.Time
 	typing      bool
+	atomic      bool
 }
 
 var (
@@ -140,14 +142,15 @@ func ResetInputState(id string) {
 func stateFor(n *runtime.VNode) *editState {
 	id := n.ID()
 	prop := renderer.AttrString(n, "value")
+	reveal := runtime.IsFocused(n) && n.Tag != "textarea" && !renderer.AttrBool(n, "multiline")
 	if id == "" {
-		return &editState{value: prop, caret: len(prop), anchor: len(prop), lastProp: prop}
+		return &editState{value: prop, caret: len(prop), anchor: len(prop), lastProp: prop, scrollSync: reveal}
 	}
 	editMu.Lock()
 	defer editMu.Unlock()
 	st := editStates[id]
 	if st == nil {
-		st = &editState{value: prop, caret: len(prop), anchor: len(prop), lastProp: prop}
+		st = &editState{value: prop, caret: len(prop), anchor: len(prop), lastProp: prop, scrollSync: reveal}
 		editStates[id] = st
 		return st
 	}
@@ -167,6 +170,7 @@ func stateFor(n *runtime.VNode) *editState {
 			st.redoBytes = 0
 			st.dropLayout()
 			st.scrollY = 0
+			st.scrollSync = reveal
 		}
 	}
 	st.caret = clampCaret(st.value, st.caret)
@@ -249,7 +253,7 @@ func (st *editState) record(s editSnap) {
 		return
 	}
 	s.at = time.Now()
-	s.typing = s.removed == "" && utf8.RuneCountInString(s.inserted) == 1 &&
+	s.typing = !s.atomic && s.removed == "" && utf8.RuneCountInString(s.inserted) == 1 &&
 		!strings.ContainsAny(s.inserted, "\r\n")
 	st.redo = nil
 	st.redoBytes = 0

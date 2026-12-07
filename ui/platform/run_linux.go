@@ -19,6 +19,7 @@ func Run(opts Options) error {
 		RightPointer:     opts.RightPointer,
 		Key:              opts.Key,
 		Wheel:            opts.Wheel,
+		CtrlWheel:        opts.CtrlWheel,
 		Composition:      opts.Composition,
 		Caret:            opts.Caret,
 		Close:            opts.Close,

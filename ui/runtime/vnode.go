@@ -50,16 +50,22 @@ type Props struct {
 	OnClose      any
 	OnOpen       any
 	OnSelect     any
-	OnEmpty      func()
+	// OnHighlight receives keyboard navigation in ItemMenu without selecting the row.
+	OnHighlight func(string)
+	OnEmpty     func()
 	// OnFooter is the ItemMenu footer link ("API 配置" / "模式") callback.
 	OnFooter func()
-	OnEnter      func()
-	OnWheel      any
+	OnEnter  func()
+	OnWheel  any
+	// OnCtrlWheel receives a platform Ctrl+wheel event without scrolling.
+	OnCtrlWheel any
 	// OnScroll 在编辑框纵向滚动偏移变化时回调（滚轮、光标跟随、外部设置都会
 	// 经绘制出口统一通知），供「编辑区滚动 → 预览同步」这类联动使用。
 	OnScroll      func(float32)
 	OnPaint       any
 	OnPointerDown func()
+	OnPointerDrag func()
+	OnPointerUp   func()
 	// OnContextMenu 在指针按下右键、且按在这个节点上时回调，x/y 是客户区指针位置
 	// （DIP）。
 	//
@@ -69,13 +75,15 @@ type Props struct {
 	// 带坐标是因为菜单要长在指针那儿：右键面板只有坐标这一个锚点（下拉菜单有个按钮
 	// 可以当锚），宿主拿不到坐标就得自己再问「指针在哪」，凭空多一份要跟事件对齐的状态。
 	OnContextMenu func(x, y float32)
-	Items         any
-	Menus         any
-	Data          []byte
-	State         any
-	Dispatcher    any
-	Term          any
-	ContentWidth  float32
+	// TextHighlights are sorted, non-overlapping UTF-8 byte ranges in Input / Textarea.
+	TextHighlights []TextHighlight
+	Items          any
+	Menus          any
+	Data           []byte
+	State          any
+	Dispatcher     any
+	Term           any
+	ContentWidth   float32
 
 	SelectedBackground, SelectedColor                 Color
 	ItemBackground, ItemColor, ItemBorder, CloseColor Color
@@ -268,7 +276,9 @@ func applyProps(n *VNode, p Props) *VNode {
 	putAny("onClose", p.OnClose)
 	putAny("onOpen", p.OnOpen)
 	putAny("onSelect", p.OnSelect)
+	putAny("onHighlight", p.OnHighlight)
 	putAny("onWheel", p.OnWheel)
+	putAny("onCtrlWheel", p.OnCtrlWheel)
 	putAny("onPaint", p.OnPaint)
 	putAny("items", p.Items)
 	putAny("menus", p.Menus)
@@ -307,6 +317,12 @@ func applyProps(n *VNode, p Props) *VNode {
 	}
 	if p.OnPointerDown != nil {
 		put("onPointerDown", p.OnPointerDown)
+	}
+	if p.OnPointerDrag != nil {
+		put("onPointerDrag", p.OnPointerDrag)
+	}
+	if p.OnPointerUp != nil {
+		put("onPointerUp", p.OnPointerUp)
 	}
 	if p.OnContextMenu != nil {
 		put("onContextMenu", p.OnContextMenu)

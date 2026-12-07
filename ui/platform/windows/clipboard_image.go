@@ -8,45 +8,66 @@ import (
 	"fmt"
 	"image"
 	"image/png"
+	"syscall"
 	"unsafe"
 )
 
 const (
-	cfDIB = 8
+	cfDIB             = 8
+	cfDIBV5           = 17
+	maxClipboardBytes = 128 * 1024 * 1024
 )
 
-// ClipboardImage 读取剪贴板里的 DIB，转成 PNG。没有图片时 ok=false。
+var procRegisterClipboardFormatW = modUser32.NewProc("RegisterClipboardFormatW")
+
+// Prefer native PNG, then the DIB formats used by screenshot applications.
 func ClipboardImage() ([]byte, bool) {
 	ok, _, _ := procOpenClipboard.Call(0)
 	if ok == 0 {
 		return nil, false
 	}
 	defer procCloseClipboard.Call()
-	avail, _, _ := procIsClipboardFormatAvailable.Call(cfDIB)
-	if avail == 0 {
-		return nil, false
+	name, _ := syscall.UTF16PtrFromString("PNG")
+	pngFormat, _, _ := procRegisterClipboardFormatW.Call(uintptr(unsafe.Pointer(name)))
+	if pngFormat != 0 {
+		if data := clipboardBytes(pngFormat); len(data) > 0 {
+			if cfg, err := png.DecodeConfig(bytes.NewReader(data)); err == nil && cfg.Width > 0 && cfg.Height > 0 && int64(cfg.Width)*int64(cfg.Height) <= 32*1024*1024 {
+				return data, true
+			}
+		}
 	}
-	h, _, _ := procGetClipboardData.Call(cfDIB)
+	for _, format := range []uintptr{cfDIBV5, cfDIB} {
+		if data := clipboardBytes(format); len(data) > 0 {
+			if encoded, err := dibToPNG(data); err == nil && len(encoded) > 0 {
+				return encoded, true
+			}
+		}
+	}
+	return nil, false
+}
+
+func clipboardBytes(format uintptr) []byte {
+	avail, _, _ := procIsClipboardFormatAvailable.Call(format)
+	if avail == 0 {
+		return nil
+	}
+	h, _, _ := procGetClipboardData.Call(format)
 	if h == 0 {
-		return nil, false
+		return nil
 	}
 	p, _, _ := procGlobalLock.Call(h)
 	if p == 0 {
-		return nil, false
+		return nil
 	}
 	defer procGlobalUnlock.Call(h)
 	size, _, _ := procGlobalSize.Call(h)
-	if size < 40 {
-		return nil, false
+	if size == 0 || size > maxClipboardBytes {
+		return nil
 	}
 	raw := unsafe.Slice((*byte)(unsafe.Pointer(p)), size)
 	buf := make([]byte, len(raw))
 	copy(buf, raw)
-	pngBytes, err := dibToPNG(buf)
-	if err != nil || len(pngBytes) == 0 {
-		return nil, false
-	}
-	return pngBytes, true
+	return buf
 }
 
 func dibToPNG(dib []byte) ([]byte, error) {
@@ -63,14 +84,30 @@ func dibToPNG(dib []byte) ([]byte, error) {
 	if h < 0 {
 		h = -h
 	}
-	if w <= 0 || h <= 0 || w > 16000 || h > 16000 {
+	if w <= 0 || h <= 0 || w > 16000 || h > 16000 || int64(w)*int64(h) > 32*1024*1024 {
 		return nil, fmt.Errorf("bad dib size")
 	}
 	bpp := binary.LittleEndian.Uint16(dib[14:16])
 	if bpp != 24 && bpp != 32 {
 		return nil, fmt.Errorf("unsupported dib bpp")
 	}
-	pixels := dib[header:]
+	compression := binary.LittleEndian.Uint32(dib[16:20])
+	offset := int(header)
+	if compression == 3 {
+		maskOffset := 40
+		if header == 40 {
+			offset += 12
+		}
+		if len(dib) < maskOffset+12 || bpp != 32 || binary.LittleEndian.Uint32(dib[maskOffset:]) != 0xff0000 || binary.LittleEndian.Uint32(dib[maskOffset+4:]) != 0xff00 || binary.LittleEndian.Uint32(dib[maskOffset+8:]) != 0xff {
+			return nil, fmt.Errorf("unsupported dib bitfields")
+		}
+	} else if compression != 0 {
+		return nil, fmt.Errorf("unsupported dib compression")
+	}
+	if offset > len(dib) {
+		return nil, fmt.Errorf("dib pixels truncated")
+	}
+	pixels := dib[offset:]
 	stride := ((w*int(bpp) + 31) / 32) * 4
 	if len(pixels) < stride*h {
 		return nil, fmt.Errorf("dib pixels truncated")

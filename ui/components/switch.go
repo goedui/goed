@@ -26,7 +26,7 @@ func init() {
 //
 //	value       当前开关状态（外部持有）
 //	onChange    点击后回调新值 func(bool)
-//	onbg/offbg  轨道颜色（默认取主题；buddy 里用绿色表示开启）
+//	onbg/offbg  轨道颜色（开启用主题按钮色，关闭用明暗主题各自的中性灰）
 //	knob        滑块颜色（默认白）
 //	label       无障碍标签 / 截图工具定位用
 //
@@ -132,7 +132,11 @@ func paintSwitch(ctx renderer.Context, n *runtime.VNode, style renderer.TextStyl
 	}
 	prog := switchProgress(n.ID(), target, time.Now())
 
-	off := renderer.ColorFrom(th.Separator)
+	// Separator can be nearly transparent; the off track needs its own contrast.
+	off := renderer.RGB(112, 121, 135)
+	if th.Dark {
+		off = renderer.RGB(129, 137, 151)
+	}
 	onColor := renderer.ColorFrom(th.Button)
 	if c, ok := colorAttr(n, "offbg"); ok {
 		off = c
@@ -162,8 +166,10 @@ func colorAttr(n *runtime.VNode, key string) (renderer.Color, bool) {
 		return renderer.Color{}, false
 	}
 	switch v := n.Attrs[key].(type) {
+	case runtime.Color:
+		return renderer.ColorFrom(v), v.A > 0
 	case renderer.Color:
-		return v, true
+		return v, v.A > 0
 	case string:
 		if c, ok := ParseHexColor(v); ok {
 			return c, true

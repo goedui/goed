@@ -48,7 +48,10 @@ func measureImage(ctx renderer.Context, n *runtime.VNode, maxW, maxH float32, st
 }
 
 func paintImage(ctx renderer.Context, n *runtime.VNode, style renderer.TextStyle, th theme.Theme) {
-	bg := renderer.ColorFrom(th.Separator)
+	bg := renderer.ColorFrom(n.Style.Background)
+	if bg.A == 0 {
+		bg = renderer.ColorFrom(th.Separator)
+	}
 	if bg.A == 0 {
 		bg = renderer.RGB(240, 240, 240)
 	}

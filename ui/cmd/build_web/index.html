@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>{{.}}</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #fcfcfc; }
+  #app { display: block; width: 100%; height: 100%; height: 100dvh; outline: none; }
+  #loading { position: fixed; inset: 0; display: grid; place-items: center; padding: 24px; font: 14px system-ui, sans-serif; color: #555; }
+  #loading.error { color: #c0392b; }
+</style>
+<script src="goed.js" defer></script>
+</head>
+<body>
+<canvas id="app" data-goed-viewport="window" tabindex="-1"></canvas>
+<div id="loading" role="status">正在加载 {{.}}…</div>
+</body>
+</html>

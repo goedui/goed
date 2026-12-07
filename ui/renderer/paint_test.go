@@ -9,13 +9,14 @@ import (
 )
 
 type mockContext struct {
-	w, h   float32
-	clears []Color
-	texts  []string
-	sizes  []float32
-	aligns []Align
-	rects  int
-	images int
+	w, h    float32
+	clears  []Color
+	texts   []string
+	sizes   []float32
+	aligns  []Align
+	vAligns []Align
+	rects   int
+	images  int
 }
 
 func (m *mockContext) Width() float32  { return m.w }
@@ -34,6 +35,7 @@ func (m *mockContext) DrawText(text string, _, _, _, _ float32, style TextStyle)
 	m.texts = append(m.texts, text)
 	m.sizes = append(m.sizes, style.FontSize)
 	m.aligns = append(m.aligns, style.Align)
+	m.vAligns = append(m.vAligns, style.VAlign)
 }
 func (m *mockContext) MeasureText(text string, _ float32, style TextStyle) (float32, float32) {
 	return float32(len(text)) * style.FontSize * 0.5, style.FontSize * 1.25
@@ -134,23 +136,26 @@ func TestInlineStyleOnText(t *testing.T) {
 func TestTextAlignOnlyFromOwnStyle(t *testing.T) {
 	// 1) 节点自己写 Align → 生效。
 	ctx := &mockContext{w: 480, h: 360}
-	n := runtime.Text(runtime.Props{Style: runtime.Style{Width: 200, Align: runtime.Center}}, "居中")
+	n := runtime.Text(runtime.Props{Style: runtime.Style{Width: 200, Height: 30, Align: runtime.Center, VAlign: runtime.Center}}, "居中")
 	PaintTree(ctx, []*runtime.VNode{n}, theme.Light)
 	if len(ctx.aligns) != 1 || ctx.aligns[0] != AlignCenter {
 		t.Fatalf("节点自己的 Align 没生效：%v", ctx.aligns)
 	}
+	if ctx.vAligns[0] != AlignCenter {
+		t.Fatalf("节点自己的 VAlign 没生效：%v", ctx.vAligns)
+	}
 
 	// 2) 容器的 Align 不能漏到子节点上。
 	ctx2 := &mockContext{w: 480, h: 360}
-	parent := runtime.H("vstack", runtime.Props{Style: runtime.Style{Align: runtime.Center}},
+	parent := runtime.H("vstack", runtime.Props{Style: runtime.Style{Align: runtime.Center, VAlign: runtime.End}},
 		runtime.Text("子节点"))
 	PaintTree(ctx2, []*runtime.VNode{parent}, theme.Light)
 	if len(ctx2.aligns) == 0 {
 		t.Fatal("没画到子节点的文本")
 	}
 	for i, a := range ctx2.aligns {
-		if a != AlignStart {
-			t.Errorf("第 %d 段文本被容器的 Align 影响了：%v", i, a)
+		if a != AlignStart || ctx2.vAligns[i] != AlignStart {
+			t.Errorf("第 %d 段文本被容器对齐影响了：%v, %v", i, a, ctx2.vAligns[i])
 		}
 	}
 

@@ -9,6 +9,13 @@ func Run(opts Options) error {
 	// 窗口退出后把平台钩子摘干净，下一个宿主（或同一进程里的离屏用例）
 	// 才不会被上一处的闭包缠住。
 	defer Unbind()
+	previousTitle := SetWindowTitle
+	SetWindowTitle = func(title string) {
+		if HWND != 0 {
+			windows.SetWindowText(HWND, title)
+		}
+	}
+	defer func() { SetWindowTitle = previousTitle }()
 	// 拖出文件走 OLE DoDragDrop。不在这里挂上的话，应用层只能看到 nil。
 	bindDragDrop()
 	return windows.Run(windows.Options{
@@ -16,6 +23,8 @@ func Run(opts Options) error {
 		Width:            opts.Width,
 		Height:           opts.Height,
 		Dark:             opts.Dark,
+		DarkMode:         opts.DarkMode,
+		NoWindowBorder:   opts.NoWindowBorder,
 		Icon16:           opts.Icon16,
 		Icon32:           opts.Icon32,
 		Paint:            opts.Paint,
@@ -23,6 +32,7 @@ func Run(opts Options) error {
 		RightPointer:     opts.RightPointer,
 		Key:              opts.Key,
 		Wheel:            opts.Wheel,
+		CtrlWheel:        opts.CtrlWheel,
 		Composition:      opts.Composition,
 		Caret:            opts.Caret,
 		ClientHitTest:    opts.ClientHitTest,
@@ -30,11 +40,6 @@ func Run(opts Options) error {
 		DropFiles:        opts.DropFiles,
 		Close:            opts.Close,
 		BindRequestFrame: bindRequestFrame,
-		SetWindowTitle: func(title string) {
-			if HWND != 0 {
-				windows.SetWindowText(HWND, title)
-			}
-		},
 		SetWindowSize: func(fn func(w, h int) bool) {
 			SetWindowSize = func(w, h int) bool { return requestClientSize(fn, w, h) }
 		},

@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -16,6 +17,7 @@ func main() {
 	out := flag.String("o", "", "输出的 exe 路径")
 	ldflag := flag.String("ldflag", "", "传给 go build -ldflags")
 	ldflags := flag.String("ldflags", "", "同 -ldflag")
+	goTool := flag.String("go", defaultGoTool(), "用于编译应用的 Go 可执行文件")
 	flag.Parse()
 	pkg := "."
 	if flag.NArg() > 0 {
@@ -30,7 +32,8 @@ func main() {
 		args = append(args, "-ldflags", flags)
 	}
 	args = append(args, pkg)
-	cmd := exec.Command("go", args...)
+	fmt.Printf("Go compiler: %s\n", *goTool)
+	cmd := exec.Command(*goTool, args...)
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	if err := cmd.Run(); err != nil {
 		os.Exit(1)
@@ -43,6 +46,15 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+}
+
+// Keep nested builds on the toolchain that ran this helper, not PATH's Go.
+func defaultGoTool() string {
+	name := "go"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	return filepath.Join(runtime.GOROOT(), "bin", name)
 }
 
 func pkgDir(pkg string) string {

@@ -37,7 +37,18 @@ func Input(parts ...any) *runtime.VNode {
 	if n.Attrs == nil {
 		n.Attrs = runtime.Attrs{}
 	}
+	userKey := n.Attrs["onKeyDown"]
 	n.Attrs["onKeyDown"] = runtime.KeyHandler(func(e runtime.KeyEvent) bool {
+		switch fn := userKey.(type) {
+		case runtime.KeyHandler:
+			if fn != nil && fn(e) {
+				return true
+			}
+		case func(runtime.KeyEvent) bool:
+			if fn != nil && fn(e) {
+				return true
+			}
+		}
 		return handleEditKey(n, e, false)
 	})
 	n.Attrs["onComposition"] = runtime.CompositionHandler(func(text string, cursor int) bool {

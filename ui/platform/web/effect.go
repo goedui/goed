@@ -29,6 +29,7 @@ func (c *canvasContext) FillGradientRoundedRect(x, y, w, h, r float32, from, to 
 	g.Call("addColorStop", 0, cssColor(from))
 	g.Call("addColorStop", 1, cssColor(to))
 	c.ctx.Set("fillStyle", g)
+	c.state.fillValid = false
 	if r > 0 {
 		roundRectPath(c.ctx, x, y, w, h, r)
 		c.ctx.Call("fill")
@@ -50,6 +51,7 @@ func (c *canvasContext) FillRadialGradient(g renderer.RadialGradient) {
 	radial.Call("addColorStop", 0, cssColor(g.From))
 	radial.Call("addColorStop", 1, cssColor(g.To))
 	c.ctx.Set("fillStyle", radial)
+	c.state.fillValid = false
 	if r > 0 {
 		roundRectPath(c.ctx, g.X, g.Y, g.W, g.H, r)
 		c.ctx.Call("fill")
@@ -68,11 +70,11 @@ func (c *canvasContext) FillShadowRoundedRect(x, y, w, h, r, blur, offsetY float
 		r = max
 	}
 	if shadow.A > 0 && blur > 0 {
-		c.ctx.Set("shadowColor", cssColor(shadow))
+		c.ctx.Set("shadowColor", c.colorCSS(shadow))
 		c.ctx.Set("shadowBlur", blur)
 		c.ctx.Set("shadowOffsetX", 0)
 		c.ctx.Set("shadowOffsetY", offsetY)
-		c.ctx.Set("fillStyle", cssColor(body))
+		c.fillColor(body)
 		if r > 0 {
 			roundRectPath(c.ctx, x, y, w, h, r)
 			c.ctx.Call("fill")

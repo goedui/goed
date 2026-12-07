@@ -4,6 +4,7 @@ import (
 	"sync"
 
 	"github.com/goedui/goed/ui/renderer"
+	"github.com/goedui/goed/ui/runtime"
 )
 
 // Options 描述要创建的宿主窗口。
@@ -12,6 +13,10 @@ type Options struct {
 	Width  int
 	Height int
 	Dark   bool
+	// DarkMode 在 UI 线程查询当前主题；nil 时使用 Dark。
+	DarkMode func() bool
+	// NoWindowBorder 禁用 Windows 窗口描边。
+	NoWindowBorder bool
 	// Icon16 / Icon32 是 BITMAPINFOHEADER + XOR + AND 的 Windows 图标位图。
 	Icon16 []byte
 	Icon32 []byte
@@ -28,6 +33,16 @@ type Options struct {
 	Key func(key int, char rune, down, ctrl, shift, alt bool)
 	// Wheel 报告滚轮。delta 以“格”为单位（120 像素单位 / 120）。
 	Wheel func(x, y, delta float32)
+	// CtrlWheel 报告按住 Ctrl 时的滚轮。普通 Wheel 不再收到这类事件。
+	CtrlWheel func(x, y, delta float32)
+	// Pan moves content by DIP at the gesture origin; positive deltas scroll down/right.
+	// The Web host supplies both touch movement and decaying release momentum.
+	Pan             func(x, y, dx, dy float32) bool
+	BeginPan        func(x, y float32) runtime.PanGesture
+	ContextMenu     func(x, y float32) bool
+	TouchDragTarget func(x, y float32) bool
+	InputFocused    func() bool
+	TextInput       func(text string) bool
 	// Composition 报告输入法组合串（预编辑）：text 是组合中的文本，
 	// cursor 是组合串内的字符偏移。返回 true 表示应用自己绘制组合串，
 	// 宿主不必再让系统绘制内联组合窗（候选窗仍由系统显示）。

@@ -23,6 +23,7 @@ const (
 	wmImeStartComposition = 0x010D
 	wmImeEndComposition   = 0x010E
 	wmImeComposition      = 0x010F
+	wmImeChar             = 0x0286
 
 	gcsCompStr   = 0x0008
 	gcsCursorPos = 0x0080
@@ -163,6 +164,7 @@ func (h *host) notifyComposition(text string, cursor int) bool {
 
 // endComposition 处理 WM_IME_ENDCOMPOSITION：清掉预编辑显示。
 func (h *host) endComposition() {
+	h.keyboard.composing = false
 	h.notifyComposition("", 0)
 	h.requestFrame()
 }

@@ -53,9 +53,12 @@ func layoutTooltip(ctx renderer.Context, n *runtime.VNode, x, y, w, h float32, s
 	}
 	ax, ay, aw := x, y, float32(0)
 	if id := renderer.AttrString(n, "anchor"); id != "" {
-		if a := runtime.FindByID(renderer.LayoutRoot(), id); a != nil {
-			ax, ay, aw = a.X, a.Y, a.W
+		a := runtime.FindByID(renderer.LayoutRoot(), id)
+		if a == nil || a.W <= 0 || a.H <= 0 {
+			n.W, n.H = 0, 0
+			return
 		}
+		ax, ay, aw = a.X, a.Y, a.W
 	}
 	px := ax + (aw-w)/2
 	py := ay - h - 6
@@ -79,6 +82,9 @@ func layoutTooltip(ctx renderer.Context, n *runtime.VNode, x, y, w, h float32, s
 }
 
 func paintTooltip(ctx renderer.Context, n *runtime.VNode, style renderer.TextStyle, th theme.Theme) {
+	if n.W <= 0 || n.H <= 0 {
+		return
+	}
 	bg := renderer.RGB(30, 30, 30)
 	fg := renderer.RGB(255, 255, 255)
 	if th.Dark {

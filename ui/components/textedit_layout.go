@@ -38,6 +38,7 @@ type layoutPoint struct {
 
 type inputLayout struct {
 	text       string
+	fontFamily string
 	wrapW      float32
 	lineH      float32
 	points     []layoutPoint
@@ -59,6 +60,8 @@ func layoutOf(ctx renderer.Context, st *editState, wrapW float32, style renderer
 }
 
 func layoutText(ctx renderer.Context, st *editState, text string, wrapW float32, style renderer.TextStyle) *inputLayout {
+	style.NoWrap = wrapW <= 0
+	prepareLayoutStyle(ctx, st, style)
 	// 行高只在缓存未命中时问后端。光标闪烁每帧都会进这里。
 	if lay := cachedLayout(st, text, wrapW); lay != nil {
 		return lay
@@ -115,11 +118,12 @@ func layoutFromBackend(ctx renderer.Context, text string, wrapW float32, style r
 		lineH = style.LineSpacing
 	}
 	lay := &inputLayout{
-		text:    text,
-		wrapW:   wrapW,
-		lineH:   lineH,
-		points:  make([]layoutPoint, len(got.Points)),
-		maxLine: got.LineCount - 1,
+		text:       text,
+		fontFamily: got.FontFamily,
+		wrapW:      wrapW,
+		lineH:      lineH,
+		points:     make([]layoutPoint, len(got.Points)),
+		maxLine:    got.LineCount - 1,
 	}
 	if lay.maxLine < 0 {
 		lay.maxLine = 0
@@ -131,50 +135,6 @@ func layoutFromBackend(ctx renderer.Context, text string, wrapW float32, style r
 		}
 	}
 	return lay
-}
-
-// cachedLayout 按文本和折行宽找已有布局。
-// 不传 lineH 时不比较行高，命中就不必再量一个空格。
-func cachedLayout(st *editState, text string, wrapW float32, lineH ...float32) *inputLayout {
-	if st == nil {
-		return nil
-	}
-	if layoutReusable(st.layout, text, wrapW, lineH) {
-		return st.layout
-	}
-	for _, cached := range st.layouts {
-		if layoutReusable(cached, text, wrapW, lineH) {
-			st.layout = cached
-			return cached
-		}
-	}
-	return nil
-}
-
-func layoutReusable(lay *inputLayout, text string, wrapW float32, lineH []float32) bool {
-	if lay == nil || lay.text != text || lay.wrapW != wrapW {
-		return false
-	}
-	if len(lineH) > 0 && lay.lineH != lineH[0] {
-		return false
-	}
-	return true
-}
-
-func glyphWidth(ctx renderer.Context, st *editState, r rune, style renderer.TextStyle) float32 {
-	if st != nil {
-		if st.glyphW == nil {
-			st.glyphW = make(map[rune]float32, 128)
-		}
-		if w, ok := st.glyphW[r]; ok {
-			return w
-		}
-	}
-	w, _ := ctx.MeasureText(string(r), 0, style)
-	if st != nil {
-		st.glyphW[r] = w
-	}
-	return w
 }
 
 // build 按宽度逐字切可视行（满行再折，不在空格 / 连字符处提前断开）。
@@ -520,111 +480,4 @@ func (lay *inputLayout) pointAtXY(x, y float32) layoutPoint {
 		}
 	}
 	return best
-}
-
-// ===== 行列 ↔ 字节偏移 ==================================================
-//
-// 下面几个方法供「状态栏显示行列」「按行列定位光标」使用。布局尚未建立时
-// 统一退化为按硬换行切分，因此打开文件后立刻定位不必等第一帧绘制。
-
-// moveToLineCol 把光标移到 0 基的 (行, 列)，列按 rune 计。
-func (st *editState) moveToLineCol(line, col int) {
-	if line < 0 {
-		line = 0
-	}
-	if col < 0 {
-		col = 0
-	}
-	// 行列是在显示文本上数的；密码框里一行 N 个圆点仍对应 N 个 rune。
-	text := st.displayText()
-	off := 0
-	if st.layout != nil && st.layout.sparse() {
-		if line > st.layout.maxLine {
-			line = st.layout.maxLine
-		}
-		off = st.layout.lineStart(line)
-		end := st.layout.lineEnd(line)
-		for i := 0; i < col; i++ {
-			next := nextRuneIn(text, off)
-			if next == off || next > end {
-				break
-			}
-			off = next
-		}
-	} else if st.layout != nil && len(st.layout.points) > 0 {
-		if line > st.layout.maxLine {
-			line = st.layout.maxLine
-		}
-		for _, p := range st.layout.points {
-			if p.line == line {
-				off = p.off
-				break
-			}
-		}
-		for i := 0; i < col; i++ {
-			next := nextRuneIn(text, off)
-			if next == off || st.layout.pointAt(next).line != line {
-				break
-			}
-			off = next
-		}
-	} else {
-		lines := strings.Split(text, "\n")
-		if line >= len(lines) {
-			line = len(lines) - 1
-		}
-		for i := 0; i < line; i++ {
-			off += len(lines[i]) + 1
-		}
-		runes := []rune(lines[line])
-		if col > len(runes) {
-			col = len(runes)
-		}
-		off += len(string(runes[:col]))
-	}
-	st.caret = clampCaret(st.value, st.valueOffsetFromDisplay(off))
-	st.anchor = st.caret
-	st.scrollSync = true
-}
-
-func nextRuneIn(s string, off int) int {
-	if off < 0 || off >= len(s) {
-		return off
-	}
-	_, size := utf8.DecodeRuneInString(s[off:])
-	return off + size
-}
-
-// caretLineCol 返回光标的 0 基 (行, 列)；列按 rune 计，软换行也算一行。
-func (st *editState) caretLineCol() (line, col int) {
-	text := st.displayText()
-	at := clampCaret(text, st.displayOffset(st.caretOffset()))
-	if st.layout != nil && st.layout.sparse() {
-		line = st.layout.lineForOffset(at)
-		start := clampCaret(text, st.layout.lineStart(line))
-		if at > start {
-			col = utf8.RuneCountInString(text[start:at])
-		}
-		return line, col
-	}
-	if st.layout != nil && len(st.layout.points) > 0 {
-		p := st.layout.pointAt(at)
-		line = p.line
-		start := 0
-		for _, q := range st.layout.points {
-			if q.line == line {
-				start = q.off
-				break
-			}
-		}
-		start = clampCaret(text, start)
-		if at > start {
-			col = utf8.RuneCountInString(text[start:at])
-		}
-		return line, col
-	}
-	line = strings.Count(text[:at], "\n")
-	start := strings.LastIndexByte(text[:at], '\n') + 1
-	col = utf8.RuneCountInString(text[start:at])
-	return line, col
 }

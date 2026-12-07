@@ -43,6 +43,31 @@ func TestHitNodePrefersTopmostPointerDown(t *testing.T) {
 	}
 }
 
+func TestClosePopoversOutside(t *testing.T) {
+	closed := 0
+	popover := H("popover", Props{OnClose: func() { closed++ }})
+	popover.X, popover.Y, popover.W, popover.H = 100, 80, 160, 120
+	root := H("layer", Props{Style: Style{Flex: 1}}, popover)
+
+	if ClosePopoversOutside([]*VNode{root}, 120, 100) || closed != 0 {
+		t.Fatalf("click inside popover should keep it open, closed=%d", closed)
+	}
+	if !ClosePopoversOutside([]*VNode{root}, 20, 20) || closed != 1 {
+		t.Fatalf("outside click should close popover once, closed=%d", closed)
+	}
+}
+
+func TestClosePopoversOutsideClosesAllOutsidePanels(t *testing.T) {
+	closed := 0
+	first := H("popover", Props{OnClose: func() { closed++ }})
+	first.X, first.Y, first.W, first.H = 20, 20, 100, 100
+	second := H("popover", Props{OnClose: func() { closed++ }})
+	second.X, second.Y, second.W, second.H = 200, 20, 100, 100
+	if !ClosePopoversOutside([]*VNode{first, second}, 60, 60) || closed != 1 {
+		t.Fatalf("clicking one panel should close only the other, closed=%d", closed)
+	}
+}
+
 func TestDispatchHoverEnterLeaveOnce(t *testing.T) {
 	var log []string
 	hits := []Hit{{
@@ -55,6 +80,28 @@ func TestDispatchHoverEnterLeaveOnce(t *testing.T) {
 	DispatchHover(hits, 15, 15, 0, 0)
 	if strings.Join(log, ",") != "enter,leave" {
 		t.Fatalf("hover %v", log)
+	}
+}
+
+func TestHoverStateLeavesRemovedTarget(t *testing.T) {
+	var log []string
+	button := func(id string, x float32) *VNode {
+		n := H("button", Props{
+			ID:           id,
+			OnMouseEnter: func() { log = append(log, "enter "+id) },
+			OnMouseLeave: func() { log = append(log, "leave "+id) },
+		})
+		n.X, n.Y, n.W, n.H = x, 10, 20, 20
+		return n
+	}
+	var hover HoverState
+	hover.Update(CollectHits([]*VNode{button("old", 10)}), 15, 15)
+	hover.Update(CollectHits([]*VNode{button("old", 12)}), 15, 15)
+	hover.Update(CollectHits([]*VNode{button("new", 50)}), 15, 15)
+	hover.Update(CollectHits([]*VNode{button("new", 50)}), 55, 15)
+	hover.Update(CollectHits([]*VNode{button("new", 50)}), -1, -1)
+	if got := strings.Join(log, ","); got != "enter old,leave old,enter new,leave new" {
+		t.Fatalf("unexpected hover transitions: %s", got)
 	}
 }
 

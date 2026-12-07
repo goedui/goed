@@ -21,8 +21,8 @@ import (
 // 所以：先在整棵树里找覆盖该点的最上层 dialog，找到就把搜索范围收窄到它的
 // 子树。dialog 内部能滚就滚自己，滚到头也到此为止。
 func HandleWheel(nodes []*runtime.VNode, x, y, delta float32) {
-	if dlg := topmostDialogAt(nodes, x, y); dlg != nil {
-		nodes = []*runtime.VNode{dlg}
+	if modal := topmostScrollOverlay(nodes, x, y); modal != nil {
+		nodes = []*runtime.VNode{modal}
 	}
 	chain := wheelChain(nodes, x, y)
 	for i := len(chain) - 1; i >= 0; i-- {
@@ -41,11 +41,26 @@ func HandleWheel(nodes []*runtime.VNode, x, y, delta float32) {
 	}
 }
 
-// topmostDialogAt 返回覆盖 (x,y) 的、最后绘制的那个 dialog。
-//
-// 先递归子节点再判断自己，且按兄弟顺序遍历，于是后绘制的覆盖先绘制的 ——
-// 与渲染顺序一致，叠放时拿到的是真正压在最上面的那层。
-func topmostDialogAt(nodes []*runtime.VNode, x, y float32) *runtime.VNode {
+// HandlePan scrolls the innermost eligible container by the gesture delta in DIP.
+func HandlePan(nodes []*runtime.VNode, x, y, dx, dy float32) bool {
+	if modal := topmostScrollOverlay(nodes, x, y); modal != nil {
+		nodes = []*runtime.VNode{modal}
+	}
+	chain := wheelChain(nodes, x, y)
+	for i := len(chain) - 1; i >= 0; i-- {
+		n := chain[i]
+		if dy != 0 && (dispatchWheel(n, x, y, -dy/60) || scrollWithWheel(n, -dy/60, false)) {
+			return true
+		}
+		if dx != 0 && scrollWithWheel(n, -dx/60, true) {
+			return true
+		}
+	}
+	return false
+}
+
+// Modal backdrops block scrolling of content underneath them.
+func topmostScrollOverlay(nodes []*runtime.VNode, x, y float32) *runtime.VNode {
 	var found *runtime.VNode
 	var walk func([]*runtime.VNode)
 	walk = func(list []*runtime.VNode) {
@@ -53,10 +68,11 @@ func topmostDialogAt(nodes []*runtime.VNode, x, y float32) *runtime.VNode {
 			if n == nil || n.W <= 0 || n.H <= 0 || !renderer.Contains(n, x, y) {
 				continue
 			}
-			walk(n.Children)
-			if n.Tag == "dialog" {
+			switch n.Tag {
+			case "dialog", "ctxmenu", "itemmenu":
 				found = n
 			}
+			walk(n.Children)
 		}
 	}
 	walk(nodes)
@@ -155,6 +171,11 @@ func dispatchWheel(n *runtime.VNode, x, y, delta float32) bool {
 
 // wheelScroll 滚这个容器。还能滚就消费；已经到头返回 false，交给外层。
 func wheelScroll(n *runtime.VNode, delta float32) bool {
+	horizontal := n != nil && n.Tag != "scroll" && !runtime.OverflowScrolls(n.Style, false) && runtime.OverflowScrolls(n.Style, true)
+	return scrollWithWheel(n, delta, horizontal)
+}
+
+func scrollWithWheel(n *runtime.VNode, delta float32, horizontal bool) bool {
 	if n == nil || delta == 0 {
 		return false
 	}
@@ -162,18 +183,11 @@ func wheelScroll(n *runtime.VNode, delta float32) bool {
 	if id == "" {
 		return false
 	}
-	horizontal := false
-	if !runtime.OverflowScrolls(n.Style, false) && runtime.OverflowScrolls(n.Style, true) {
-		horizontal = true
-	}
-	if horizontal && renderer.AttrBool(n, "noWheelX") {
+	if horizontal && (n.Tag == "scroll" || renderer.AttrBool(n, "noWheelX")) {
 		return false
 	}
 	if n.Tag != "scroll" && !runtime.OverflowScrolls(n.Style, horizontal) {
 		return false
-	}
-	if n.Tag == "scroll" {
-		horizontal = false
 	}
 	before := scrollGetOffset(id, horizontal)
 	maxOff := scrollMaxOff(id, horizontal)

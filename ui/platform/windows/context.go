@@ -32,8 +32,9 @@ type d2dContext struct {
 	brush com
 	// d2d 是 ID2D1Factory：画圆角图片要它建遮罩几何体（见 DrawImageRounded）。
 	// 为 0 时圆角退化成直角，不会出错。
-	d2d    com
-	dwrite com
+	d2d         com
+	dwrite      com
+	textOptions uintptr
 	// stroke 是圆头线帽的 ID2D1StrokeStyle，懒创建，跟渲染目标一起释放。
 	stroke      com
 	locale      []uint16
@@ -121,7 +122,7 @@ func (c *d2dContext) DrawText(text string, x, y, maxW, maxH float32, style rende
 		return
 	}
 	rc := d2d1RectF{x, y, x + maxW, y + maxH}
-	opts := uintptr(d2dDrawTextClip | d2dDrawTextEnableColorFont)
+	opts := uintptr(d2dDrawTextClip) | c.textOptions
 	syscall.SyscallN(
 		c.rt.slot(idxDrawText),
 		uintptr(c.rt),
@@ -412,24 +413,7 @@ func pickFamily(dwrite com, list, fallback, text string) string {
 }
 
 func (c *d2dContext) textFormat(style renderer.TextStyle, text string) com {
-	family := style.FontFamily
-	if family == "" {
-		family = theme.Default.FontFamily
-	}
-	if strings.Contains(family, ",") {
-		// 只按「列表 + 文字片段」解析一次：同一串 font-family 在整页里出现成百上千次。
-		// 带文字是因为要判字形覆盖（Arial 装是装了，但没有汉字）。
-		if c.families == nil {
-			c.families = make(map[string]string, 8)
-		}
-		key := family + "\x00" + text
-		picked, ok := c.families[key]
-		if !ok {
-			picked = pickFamily(c.dwrite, family, theme.Default.FontFamily, text)
-			c.families[key] = picked
-		}
-		family = picked
-	}
+	family := c.textFamily(style, text)
 	size := quantizeFontSize(style.FontSize)
 	if size <= 0 {
 		size = theme.Default.FontSize

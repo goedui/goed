@@ -117,11 +117,8 @@ func Textarea(parts ...any) *runtime.VNode {
 
 // textStyleOf 取节点样式里的字体设置（未设置时回退主题）。
 func textStyleOf(n *runtime.VNode, style renderer.TextStyle, th theme.Theme) renderer.TextStyle {
-	st := renderer.TextStyle{
-		FontFamily: style.FontFamily,
-		FontSize:   style.FontSize,
-		Color:      renderer.ColorFrom(th.Foreground),
-	}
+	st := style
+	st.Color = renderer.ColorFrom(th.Foreground)
 	if st.FontFamily == "" {
 		st.FontFamily = th.FontFamily
 	}

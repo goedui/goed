@@ -39,7 +39,11 @@ func colorSet(c runtime.Color) bool {
 //
 // "stretch" 没有文本对齐语义（是「拉满」不是「靠边」），一律不动。
 func TextAlign(s runtime.Style, fallback Align) Align {
-	switch s.Align {
+	return textAlign(s.Align, fallback)
+}
+
+func textAlign(value string, fallback Align) Align {
+	switch value {
 	case runtime.Start:
 		return AlignStart
 	case runtime.Center:
