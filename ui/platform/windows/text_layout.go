@@ -3,6 +3,7 @@
 package windows
 
 import (
+	"crypto/sha256"
 	"runtime"
 	"strings"
 	"syscall"
@@ -12,6 +13,8 @@ import (
 	"github.com/goedui/goed/ui/renderer"
 	"github.com/goedui/goed/ui/theme"
 )
+
+const textFamilyCacheMaxEntries = 128
 
 func (c *d2dContext) textFamily(style renderer.TextStyle, text string) string {
 	family := style.FontFamily
@@ -24,11 +27,15 @@ func (c *d2dContext) textFamily(style renderer.TextStyle, text string) string {
 	if c.families == nil {
 		c.families = make(map[string]string, 8)
 	}
-	key := family + "\x00" + text
+	digest := sha256.Sum256([]byte(text))
+	key := family + "\x00" + string(digest[:])
 	if picked, ok := c.families[key]; ok {
 		return picked
 	}
 	family = pickFamily(c.dwrite, family, theme.Default.FontFamily, text)
+	if len(c.families) >= textFamilyCacheMaxEntries {
+		clear(c.families)
+	}
 	c.families[key] = family
 	return family
 }

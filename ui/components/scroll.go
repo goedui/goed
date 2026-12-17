@@ -146,6 +146,9 @@ func scrollBarGutter(n *runtime.VNode) float32 {
 }
 
 func contentSize(ctx renderer.Context, n *runtime.VNode, maxW float32, style renderer.TextStyle, th theme.Theme) (float32, float32) {
+	if list := virtualListFor(n); list != nil {
+		return maxW, list.contentHeight(n)
+	}
 	var w, h float32
 	gap := n.Style.Gap
 	pad := n.Style.Padding
@@ -174,6 +177,10 @@ func contentSize(ctx renderer.Context, n *runtime.VNode, maxW float32, style ren
 
 func layoutScroll(ctx renderer.Context, n *runtime.VNode, x, y, w, h float32, style renderer.TextStyle, th theme.Theme) {
 	n.X, n.Y, n.W, n.H = x, y, w, h
+	if list := virtualListFor(n); list != nil {
+		layoutVirtualList(ctx, n, list, style, th)
+		return
+	}
 	id := scrollID(n)
 	offY := scrollGetOffset(id, false)
 	innerW := w - 2*n.Style.Padding - scrollBarGutter(n)
@@ -319,6 +326,14 @@ func paintScroll(ctx renderer.Context, n *runtime.VNode, style renderer.TextStyl
 	renderer.PaintBackground(ctx, n)
 	renderer.PaintChildren(ctx, n, style, th)
 	paintScrollbar(ctx, n, style, th)
+	if n.Props.OnScroll != nil {
+		y := ScrollOffset(n.ID())
+		previous, reported := n.Attrs["reportedScrollY"].(float32)
+		if !reported || y != previous {
+			n.Attrs["reportedScrollY"] = y
+			n.Props.OnScroll(y)
+		}
+	}
 }
 
 func scrollCachedContentH(id string) float32 {
@@ -347,29 +362,18 @@ func scrollCachedContentW(id string) float32 {
 // 颜色优先取主题的 Scrollbar（应用可给品牌色），未设置时退回 Foreground
 // 的 18% —— 保持既有观感。拖动中加一点不透明度，让「抓住了」有反馈。
 func paintScrollbar(ctx renderer.Context, n *runtime.VNode, style renderer.TextStyle, th theme.Theme) {
-	paintScrollbarY(ctx, n, style, th)
-	paintScrollbarX(ctx, n, style, th)
-}
-
-func scrollbarColor(n *runtime.VNode, id string, horizontal bool, th theme.Theme) renderer.Color {
-	bar := renderer.ColorFrom(th.Scrollbar)
-	if th.Scrollbar.A == 0 {
-		bar = renderer.ColorFrom(th.Foreground)
-		bar.A = 0.18
+	if n.Attrs == nil {
+		n.Attrs = runtime.Attrs{}
 	}
-	// 真抓住时加深一档，给「抓住了」的反馈。只在原本更淡时才提，
-	// 别把主题设的高不透明度压下去。
-	if scrollDragID != "" && scrollDragID == id && scrollDragH == horizontal && bar.A < 0.62 {
-		bar.A = 0.62
+	// Hit testing uses the same policy as the last painted frame.
+	n.Attrs["overlayScrollbars"] = th.OverlayScrollbars
+	n.Attrs["overlayScrollbarWidth"] = th.ScrollbarWidth
+	if runtime.OverflowScrolls(n.Style, false) {
+		paintScrollbarY(ctx, n, style, th)
 	}
-	return bar
-}
-
-func scrollbarThickness(n *runtime.VNode) (thickness, inset float32) {
-	if renderer.AttrBool(n, "widebar") {
-		return 8, 18
+	if runtime.OverflowScrolls(n.Style, true) {
+		paintScrollbarX(ctx, n, style, th)
 	}
-	return 6, 10
 }
 
 func paintScrollbarY(ctx renderer.Context, n *runtime.VNode, style renderer.TextStyle, th theme.Theme) {
@@ -378,8 +382,11 @@ func paintScrollbarY(ctx renderer.Context, n *runtime.VNode, style renderer.Text
 	if contentH <= 0 {
 		_, contentH = contentSize(ctx, n, n.W, style, th)
 	}
-	// 只高出一点点时滑块几乎铺满，看起来像卡片右缘的分割线。
-	if contentH <= n.H+32 || n.H <= 0 {
+	threshold := float32(32)
+	if th.OverlayScrollbars {
+		threshold = 1
+	}
+	if contentH <= n.H+threshold || n.H <= 0 {
 		return
 	}
 	barY, barH, _, shown := scrollBarGeom(n)
@@ -387,8 +394,8 @@ func paintScrollbarY(ctx renderer.Context, n *runtime.VNode, style renderer.Text
 		return
 	}
 	bar := scrollbarColor(n, id, false, th)
-	// 6 DIP 胶囊 + 距右缘 10：贴着卡片内缘浮起，不像旧版那条细缝。
-	bw, inset := scrollbarThickness(n)
+	// 透明轨道上的浮动胶囊，hover 时变宽、变亮。
+	bw, inset := scrollbarThickness(n, th, false)
 	ctx.FillRoundedRect(n.X+n.W-inset, barY, bw, barH, bw/2, bar)
 }
 
@@ -411,7 +418,7 @@ func paintScrollbarX(ctx renderer.Context, n *runtime.VNode, style renderer.Text
 		return
 	}
 	bar := scrollbarColor(n, id, true, th)
-	thickness, inset := scrollbarThickness(n)
+	thickness, inset := scrollbarThickness(n, th, true)
 	ctx.FillRoundedRect(barX, n.Y+n.H-inset, barW, thickness, thickness/2, bar)
 }
 
@@ -425,7 +432,8 @@ func ScrollAxis(id string, delta float32, horizontal bool) {
 	if id == "" || delta == 0 {
 		return
 	}
-	off := scrollGetOffset(id, horizontal) - delta*60
+	mult := directWheelMultiplier(id, horizontal, delta)
+	off := scrollGetOffset(id, horizontal) - delta*wheelScrollStep*mult
 	if off < 0 {
 		off = 0
 	}
@@ -491,6 +499,9 @@ func SetScrollOffset(id string, v float32) { scrollSetOffset(id, false, v) }
 func ContentHeight(n *runtime.VNode) float32 {
 	if n == nil {
 		return 0
+	}
+	if list := virtualListFor(n); list != nil {
+		return list.contentHeight(n)
 	}
 	var bottom float32
 	for _, c := range n.Children {

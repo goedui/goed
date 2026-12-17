@@ -49,10 +49,10 @@ func HandlePan(nodes []*runtime.VNode, x, y, dx, dy float32) bool {
 	chain := wheelChain(nodes, x, y)
 	for i := len(chain) - 1; i >= 0; i-- {
 		n := chain[i]
-		if dy != 0 && (dispatchWheel(n, x, y, -dy/60) || scrollWithWheel(n, -dy/60, false)) {
+		if dy != 0 && (dispatchWheel(n, x, y, -dy/wheelScrollStep) || scrollWithWheelFixed(n, -dy/wheelScrollStep, false)) {
 			return true
 		}
-		if dx != 0 && scrollWithWheel(n, -dx/60, true) {
+		if dx != 0 && scrollWithWheelFixed(n, -dx/wheelScrollStep, true) {
 			return true
 		}
 	}
@@ -69,7 +69,7 @@ func topmostScrollOverlay(nodes []*runtime.VNode, x, y float32) *runtime.VNode {
 				continue
 			}
 			switch n.Tag {
-			case "dialog", "ctxmenu", "itemmenu":
+			case "dialog", "ctxmenu", "itemmenu", "popover":
 				found = n
 			}
 			walk(n.Children)
@@ -93,28 +93,35 @@ func wheelChain(nodes []*runtime.VNode, x, y float32) []*runtime.VNode {
 	var clips []wheelClip
 	var walk func([]*runtime.VNode) bool
 	walk = func(list []*runtime.VNode) bool {
-		for _, n := range list {
-			if n == nil || n.W <= 0 || n.H <= 0 || !renderer.Contains(n, x, y) {
-				continue
+		// Absolute siblings paint last, and later siblings cover earlier ones.
+		for pass := 0; pass < 2; pass++ {
+			for i := len(list) - 1; i >= 0; i-- {
+				n := list[i]
+				if runtime.IsAbsolute(n) != (pass == 0) {
+					continue
+				}
+				if n == nil || n.W <= 0 || n.H <= 0 || !renderer.Contains(n, x, y) {
+					continue
+				}
+				if !wheelInClips(clips, x, y) {
+					continue
+				}
+				chain = append(chain, n)
+				pushed := false
+				if runtime.OverflowClips(n.Style, true) || runtime.OverflowClips(n.Style, false) {
+					clips = append(clips, wheelClip{n.X, n.Y, n.X + n.W, n.Y + n.H})
+					pushed = true
+				}
+				handled := walk(n.Children)
+				if pushed {
+					clips = clips[:len(clips)-1]
+				}
+				if handled || wheelCapable(n) {
+					return true
+				}
+				// 这条分支只是装饰：摘掉自己，继续找兄弟。
+				chain = chain[:len(chain)-1]
 			}
-			if !wheelInClips(clips, x, y) {
-				continue
-			}
-			chain = append(chain, n)
-			pushed := false
-			if runtime.OverflowClips(n.Style, true) || runtime.OverflowClips(n.Style, false) {
-				clips = append(clips, wheelClip{n.X, n.Y, n.X + n.W, n.Y + n.H})
-				pushed = true
-			}
-			handled := walk(n.Children)
-			if pushed {
-				clips = clips[:len(clips)-1]
-			}
-			if handled || wheelCapable(n) {
-				return true
-			}
-			// 这条分支只是装饰：摘掉自己，继续找兄弟。
-			chain = chain[:len(chain)-1]
 		}
 		return false
 	}
@@ -186,25 +193,72 @@ func scrollWithWheel(n *runtime.VNode, delta float32, horizontal bool) bool {
 	if horizontal && (n.Tag == "scroll" || renderer.AttrBool(n, "noWheelX")) {
 		return false
 	}
-	if n.Tag != "scroll" && !runtime.OverflowScrolls(n.Style, horizontal) {
+	if !runtime.OverflowScrolls(n.Style, horizontal) {
 		return false
 	}
 	before := scrollGetOffset(id, horizontal)
-	maxOff := scrollMaxOff(id, horizontal)
-	// 横向溢出的内容宽在子节点上，布局表还没记下上限时按子节点右缘估。
-	if horizontal && maxOff <= 0.5 {
-		if wide := wheelContentRight(n) - n.W; wide > maxOff {
-			maxOff = wide
-		}
-	}
+	maxOff := wheelScrollLimit(n, horizontal)
 	if delta < 0 && before >= maxOff-0.5 {
 		return false
 	}
 	if delta > 0 && before <= 0.5 {
 		return false
 	}
-	ScrollAxis(id, delta, horizontal)
-	return scrollGetOffset(id, horizontal) != before
+	mult := directWheelMultiplier(id, horizontal, delta)
+	scrollSetOffset(id, horizontal, max(float32(0), min(maxOff, before-delta*wheelScrollStep*mult)))
+	after := scrollGetOffset(id, horizontal)
+	if after != before {
+		if fn := onFloat(n, "onScroll"); fn != nil {
+			fn(after)
+		}
+		return true
+	}
+	return false
+}
+
+// scrollWithWheelFixed scrolls by exact DIP delta without mouse-wheel velocity acceleration (used by touch pan).
+func scrollWithWheelFixed(n *runtime.VNode, delta float32, horizontal bool) bool {
+	if n == nil || delta == 0 {
+		return false
+	}
+	id := scrollID(n)
+	if id == "" {
+		return false
+	}
+	if horizontal && (n.Tag == "scroll" || renderer.AttrBool(n, "noWheelX")) {
+		return false
+	}
+	if !runtime.OverflowScrolls(n.Style, horizontal) {
+		return false
+	}
+	before := scrollGetOffset(id, horizontal)
+	maxOff := wheelScrollLimit(n, horizontal)
+	if delta < 0 && before >= maxOff-0.5 {
+		return false
+	}
+	if delta > 0 && before <= 0.5 {
+		return false
+	}
+	scrollSetOffset(id, horizontal, max(float32(0), min(maxOff, before-delta*wheelScrollStep)))
+	after := scrollGetOffset(id, horizontal)
+	if after != before {
+		if fn := onFloat(n, "onScroll"); fn != nil {
+			fn(after)
+		}
+		return true
+	}
+	return false
+}
+
+func wheelScrollLimit(n *runtime.VNode, horizontal bool) float32 {
+	maxOff := scrollMaxOff(scrollID(n), horizontal)
+	// 横向溢出的内容宽在子节点上，布局表还没记下上限时按子节点右缘估。
+	if horizontal && maxOff <= 0.5 {
+		if wide := wheelContentRight(n) - n.W; wide > maxOff {
+			maxOff = wide
+		}
+	}
+	return maxOff
 }
 
 func wheelContentRight(n *runtime.VNode) float32 {

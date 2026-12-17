@@ -11,6 +11,7 @@ import (
 	"unsafe"
 
 	"github.com/goedui/goed/ui/renderer"
+	uiruntime "github.com/goedui/goed/ui/runtime"
 )
 
 /*
@@ -27,16 +28,19 @@ import "C"
 
 // Options 描述 X11 宿主窗口，字段对齐 Windows 后端。
 type Options struct {
-	Title   string
-	Width   int
-	Height  int
-	Dark    bool
-	Icon16  []byte
-	Icon32  []byte
-	Paint   func(ctx renderer.Context)
-	Pointer func(x, y float32, down, click bool)
+	Title      string
+	Width      int
+	Height     int
+	Dark       bool
+	Icon16     []byte
+	Icon32     []byte
+	Paint      func(ctx renderer.Context)
+	Pointer    func(x, y float32, down, click bool)
+	HandCursor func(x, y float32) bool
+	Cursor     uiruntime.CursorQuery
 	// RightPointer 报告右键（X11 button 3），与 platform.Options 同名同义。
 	RightPointer     func(x, y float32, down bool)
+	MiddlePointer    func(x, y float32)
 	Key              func(key int, char rune, down, ctrl, shift, alt bool)
 	Wheel            func(x, y, delta float32)
 	CtrlWheel        func(x, y, delta float32)
@@ -109,6 +113,7 @@ type host struct {
 	hover        int
 	pressed      int
 	pointerDown  bool
+	cursor       pointerCursor
 	dirty        bool
 	quit         bool
 	lastClick    int64
@@ -415,6 +420,8 @@ func (h *host) onMotion(ev *[xevSize]byte) {
 	hit := h.hitAt(px, py)
 	cap := hitToCaption(hit)
 	if cap != 0 || hit == hitCaption || hitToMoveResize(hit) >= 0 && hit != hitClient {
+		h.cursor.inside = false
+		h.syncCursor()
 		h.setHover(cap)
 		return
 	}
@@ -457,6 +464,13 @@ func (h *host) onButton(ev *[xevSize]byte, down bool) {
 		// （左键拖选是另一条通道）。
 		x, y := h.toDIP(px, py)
 		h.emitRightPointer(x, y, down)
+		return
+	}
+	if btn == 2 && down {
+		x, y := h.toDIP(px, py)
+		if h.opts.MiddlePointer != nil {
+			h.opts.MiddlePointer(x, y)
+		}
 		return
 	}
 	if btn != 1 {
@@ -674,9 +688,12 @@ func (h *host) toDIP(px, py int) (float32, float32) {
 }
 
 func (h *host) emitPointer(x, y float32, down, click bool) {
+	h.cursor.x, h.cursor.y = x, y
+	h.cursor.inside = x >= 0 && y >= 0 && x < h.ctx.Width() && y < h.ctx.Height()
 	if h.opts.Pointer != nil {
 		h.opts.Pointer(x, y, down, click)
 	}
+	h.syncCursor()
 	if click || down {
 		h.dirty = true
 	}
@@ -730,6 +747,7 @@ func (h *host) paint() {
 			h.opts.Paint(h.ctx)
 		}
 	}()
+	h.syncCursor()
 	h.present()
 }
 
@@ -798,6 +816,7 @@ func (h *host) present() {
 }
 
 func (h *host) dispose() {
+	h.disposeCursor()
 	h.destroyImage()
 	if h.gc != 0 && x.XFreeGC != nil {
 		xc2(x.XFreeGC, h.dpy, h.gc)

@@ -96,14 +96,18 @@ func TestD2DFactory(t *testing.T) {
 }
 
 func TestNativeStructLayout(t *testing.T) {
-	if unsafe.Sizeof(wndClassExW{}) != 80 {
-		t.Fatalf("WNDCLASSEXW 大小应为 80，实际 %d", unsafe.Sizeof(wndClassExW{}))
+	wordSize := unsafe.Sizeof(uintptr(0))
+	if got, want := unsafe.Sizeof(wndClassExW{}), 16+8*wordSize; got != want {
+		t.Fatalf("WNDCLASSEXW size = %d, want %d", got, want)
+	}
+	if got, want := unsafe.Sizeof(winMsg{}), 16+4*wordSize; got != want {
+		t.Fatalf("MSG size = %d, want %d", got, want)
 	}
 	if unsafe.Sizeof(d2d1RenderTargetProperties{}) != 28 {
 		t.Fatalf("D2D1_RENDER_TARGET_PROPERTIES 大小应为 28，实际 %d", unsafe.Sizeof(d2d1RenderTargetProperties{}))
 	}
-	if unsafe.Sizeof(d2d1HwndRenderTargetProperties{}) != 24 {
-		t.Fatalf("D2D1_HWND_RENDER_TARGET_PROPERTIES 大小应为 24，实际 %d", unsafe.Sizeof(d2d1HwndRenderTargetProperties{}))
+	if got, want := unsafe.Sizeof(d2d1HwndRenderTargetProperties{}), 8+2*wordSize; got != want {
+		t.Fatalf("D2D1_HWND_RENDER_TARGET_PROPERTIES size = %d, want %d", got, want)
 	}
 }
 

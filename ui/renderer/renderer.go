@@ -52,6 +52,10 @@ type TextStyle struct {
 	// LineSpacing 是强制行距（DIP）。0 表示用字体自己的行距。
 	// 编辑器把它收成整数：文字和光标共用这一格，换行不会越积越偏。
 	LineSpacing float32
+	// ViewportClipped lets code runs share their editor's existing clip.
+	ViewportClipped bool
+	// CodeTabSize keeps editor hit testing and highlighted runs in the same columns.
+	CodeTabSize int
 }
 
 // Context 是平台无关的 2D 绘制接口。Windows 后端是 Direct2D + DirectWrite：

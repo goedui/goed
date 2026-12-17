@@ -73,17 +73,19 @@ func (c *d2dContext) createBitmap(w, h int, bgra []byte) com {
 		props.dpiX = 96
 		props.dpiY = 96
 	}
-	size := uintptr(uint32(w)) | uintptr(uint32(h))<<32
 	var bmp com
-	hr, _, _ := syscall.SyscallN(
-		c.rt.slot(idxCreateBitmap),
-		uintptr(c.rt),
-		size,
-		uintptr(unsafe.Pointer(&bgra[0])),
-		uintptr(w*4),
-		uintptr(unsafe.Pointer(&props)),
-		uintptr(unsafe.Pointer(&bmp)),
-	)
+	var hr uintptr
+	// D2D1_SIZE_U occupies two stack words on 386 and one register on 64-bit Windows.
+	if unsafe.Sizeof(uintptr(0)) == 4 {
+		hr, _, _ = syscall.SyscallN(c.rt.slot(idxCreateBitmap), uintptr(c.rt),
+			uintptr(uint32(w)), uintptr(uint32(h)), uintptr(unsafe.Pointer(&bgra[0])),
+			uintptr(w*4), uintptr(unsafe.Pointer(&props)), uintptr(unsafe.Pointer(&bmp)))
+	} else {
+		size := uintptr(uint64(uint32(w)) | uint64(uint32(h))<<32)
+		hr, _, _ = syscall.SyscallN(c.rt.slot(idxCreateBitmap), uintptr(c.rt),
+			size, uintptr(unsafe.Pointer(&bgra[0])), uintptr(w*4),
+			uintptr(unsafe.Pointer(&props)), uintptr(unsafe.Pointer(&bmp)))
+	}
 	runtime.KeepAlive(bgra)
 	runtime.KeepAlive(props)
 	if hresult(hr).failed() || bmp == 0 {
@@ -113,7 +115,9 @@ func copyImageBGRA(dst []byte, img image.Image) {
 			for x := 0; x < w; x++ {
 				i := x * 4
 				r, g, b, a := row[i], row[i+1], row[i+2], row[i+3]
-				out[i], out[i+1], out[i+2], out[i+3] = b, g, r, a
+				// Direct2D expects premultiplied BGRA, including decoded PNGs.
+				alpha := uint32(a)
+				out[i], out[i+1], out[i+2], out[i+3] = byte(uint32(b)*alpha/255), byte(uint32(g)*alpha/255), byte(uint32(r)*alpha/255), a
 			}
 		}
 	default:

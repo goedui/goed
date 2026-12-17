@@ -3,7 +3,9 @@ package components
 import (
 	"fmt"
 	"github.com/goedui/goed/ui/platform"
+	"github.com/goedui/goed/ui/renderer"
 	"github.com/goedui/goed/ui/runtime"
+	"github.com/goedui/goed/ui/theme"
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/extension"
@@ -13,6 +15,15 @@ import (
 )
 
 var markdownParser = goldmark.New(goldmark.WithExtensions(extension.GFM))
+
+func init() {
+	renderer.Register("markdown-cell", renderer.Widget{
+		Measure: measureVStack, Layout: layoutVStack, Paint: paintMarkdownCell,
+	})
+	renderer.Register("markdown-code", renderer.Widget{
+		Measure: measureVStack, Layout: layoutMarkdownCode, Paint: paintMarkdownCode,
+	})
+}
 
 // Markdown renders native GFM blocks. OnSelect receives clicked link URLs.
 func Markdown(p runtime.Props, source string) *runtime.VNode {
@@ -31,10 +42,29 @@ func markdownBlocks(parent ast.Node, data []byte, onLink func(string)) []*runtim
 	var nodes []*runtime.VNode
 	for child := parent.FirstChild(); child != nil; child = child.NextSibling() {
 		if node := markdownBlock(child, data, onLink); node != nil {
+			node.Attrs["markdownKind"] = child.Kind().String()
+			node.Attrs["markdownOffset"] = markdownOffset(child)
+			if heading, ok := child.(*ast.Heading); ok {
+				node.Attrs["markdownLevel"] = heading.Level
+			}
 			nodes = append(nodes, node)
 		}
 	}
 	return nodes
+}
+
+// Source anchors let editors link native preview blocks to wrapped source lines.
+func markdownOffset(n ast.Node) int {
+	if n.Type() != ast.TypeInline && n.Lines().Len() > 0 {
+		return n.Lines().At(0).Start
+	}
+	if text, ok := n.(*ast.Text); ok {
+		return text.Segment.Start
+	}
+	if child := n.FirstChild(); child != nil {
+		return markdownOffset(child)
+	}
+	return 0
 }
 
 func markdownBlock(node ast.Node, data []byte, onLink func(string)) *runtime.VNode {
@@ -146,10 +176,9 @@ func markdownInline(parent ast.Node, data []byte, style TextRun, onLink func(str
 }
 
 func markdownCode(code, language string) *runtime.VNode {
-	bg := runtime.RGB(24, 24, 24)
-	header := HStack(runtime.Props{Style: runtime.Style{Padding: 8, Align: runtime.Center, Background: runtime.RGB(43, 43, 43)}},
-		runtime.Text(runtime.Props{Style: runtime.Style{Flex: 1, FontSize: 11, Color: runtime.RGB(157, 157, 157)}}, language),
-		Button(runtime.Props{Icon: "copy", Title: "复制代码", Style: runtime.Style{Width: 24, Height: 22, Radius: 3, Background: runtime.RGB(43, 43, 43), Border: runtime.RGB(43, 43, 43), Color: runtime.RGB(157, 157, 157)}, OnClick: func() {
+	header := HStack(runtime.Props{Style: runtime.Style{Padding: 8, Align: runtime.Center}},
+		runtime.Text(runtime.Props{Style: runtime.Style{Flex: 1, FontSize: 11}}, language),
+		Button(runtime.Props{Icon: "copy", Title: "复制代码", Style: runtime.Style{Width: 24, Height: 22, Radius: 3}, OnClick: func() {
 			if platform.ClipboardSet != nil {
 				platform.ClipboardSet(strings.TrimSuffix(code, "\n"))
 			}
@@ -161,11 +190,62 @@ func markdownCode(code, language string) *runtime.VNode {
 		if line == "" {
 			line = " "
 		}
-		rows = append(rows, RichText(runtime.Props{Style: runtime.Style{FontFamily: "Consolas", FontSize: 12, MinHeight: 20, Color: runtime.RGB(204, 204, 204)}}, highlightCode(line, language)...))
+		rows = append(rows, RichText(runtime.Props{Style: runtime.Style{FontFamily: "Consolas", FontSize: 12, MinHeight: 20}}, highlightCode(line, language)...))
 	}
-	return VStack(runtime.Props{Style: runtime.Style{Background: bg, Radius: 4, Border: runtime.RGB(60, 60, 60), Align: runtime.Stretch}}, header,
-		VStack(runtime.Props{Style: runtime.Style{Padding: 10, Gap: 0, Align: runtime.Stretch}}, rows),
-	)
+	n := runtime.H("markdown-code", runtime.Props{
+		Style: runtime.Style{Radius: 4, Align: runtime.Stretch},
+	}, header, VStack(runtime.Props{Style: runtime.Style{Padding: 10, Gap: 0, Align: runtime.Stretch}}, rows))
+	n.Attrs["language"] = language
+	return n
+}
+
+func layoutMarkdownCode(ctx renderer.Context, n *runtime.VNode, x, y, w, h float32, style renderer.TextStyle, th theme.Theme) {
+	if th.Background.A > 0 {
+		n.Style.Background = th.Background
+	}
+	if th.Separator.A > 0 {
+		n.Style.Border = th.Separator
+	}
+	if len(n.Children) > 0 {
+		header := n.Children[0]
+		header.Style.Background = th.Titlebar
+		headerColor := th.TitlebarForeground
+		if headerColor.A == 0 {
+			headerColor = th.Foreground
+		}
+		if len(header.Children) > 0 {
+			header.Children[0].Style.Color = headerColor
+		}
+		if len(header.Children) > 1 {
+			button := header.Children[1]
+			button.Style.Background = th.Titlebar
+			button.Style.Border = th.Titlebar
+			button.Style.Color = headerColor
+		}
+	}
+	if len(n.Children) > 1 {
+		body := n.Children[1]
+		body.Style.Background = th.Background
+		colors := darkCodeColors
+		if !th.Dark {
+			colors = lightCodeColors
+		}
+		language := renderer.AttrString(n, "language")
+		for _, row := range body.Children {
+			if row == nil || row.Tag != "richtext" {
+				continue
+			}
+			row.Attrs["runs"] = highlightCodeWithColors(row.Text, language, colors)
+		}
+	}
+	layoutVStack(ctx, n, x, y, w, h, style, th)
+}
+
+func paintMarkdownCode(ctx renderer.Context, n *runtime.VNode, style renderer.TextStyle, th theme.Theme) {
+	paintVStack(ctx, n, style, th)
+	if renderer.ColorSet(n.Style.Border) {
+		ctx.DrawRect(n.X, n.Y, n.W, n.H, renderer.ColorFrom(n.Style.Border), 1)
+	}
 }
 
 func markdownTable(table *extast.Table, data []byte, onLink func(string)) *runtime.VNode {
@@ -174,13 +254,28 @@ func markdownTable(table *extast.Table, data []byte, onLink func(string)) *runti
 		var cells []*runtime.VNode
 		_, header := row.(*extast.TableHeader)
 		for cell := row.FirstChild(); cell != nil; cell = cell.NextSibling() {
-			style := runtime.Style{Flex: 1, Padding: 8, Border: runtime.RGB(60, 60, 60)}
-			if header {
-				style.Background = runtime.RGB(43, 43, 43)
+			style := runtime.Style{
+				Flex: 1, Padding: 8, MaxWidth: 320, Align: runtime.Stretch,
+				Overflow: runtime.OverflowHidden,
 			}
-			cells = append(cells, VStack(runtime.Props{Style: style}, RichText(runtime.Props{}, markdownInline(cell, data, TextRun{Bold: header}, onLink)...)))
+			content := RichText(runtime.Props{}, markdownInline(cell, data, TextRun{Bold: header}, onLink)...)
+			node := runtime.H("markdown-cell", runtime.Props{Style: style}, content)
+			node.Attrs["header"] = header
+			cells = append(cells, node)
 		}
 		rows = append(rows, HStack(runtime.Props{Style: runtime.Style{Align: runtime.Stretch}}, cells))
 	}
-	return VStack(runtime.Props{Style: runtime.Style{Align: runtime.Stretch}}, rows)
+	return Table(runtime.Props{}, rows)
+}
+
+func paintMarkdownCell(ctx renderer.Context, n *runtime.VNode, style renderer.TextStyle, th theme.Theme) {
+	if renderer.AttrBool(n, "header") {
+		background := renderer.RGB(244, 245, 247)
+		if th.Dark {
+			background = renderer.RGB(43, 43, 43)
+		}
+		ctx.FillRect(n.X, n.Y, n.W, n.H, background)
+	}
+	renderer.PaintChildren(ctx, n, style, th)
+	ctx.DrawRect(n.X, n.Y, n.W, n.H, renderer.ColorFrom(th.Separator), 1)
 }

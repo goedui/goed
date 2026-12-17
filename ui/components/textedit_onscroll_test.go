@@ -79,17 +79,19 @@ func TestTextareaNotifiesOnScrollOncePerChange(t *testing.T) {
 		t.Fatal("OnScroll 应挂到节点的 onScroll 属性上")
 	}
 
-	// 滚轮 delta 负 = 向下滚，偏移 +|delta|*48。
+	ResetWheelAccel()
+	// 滚轮 delta 负 = 向下滚，偏移 +|delta|*57.6（1.2x 基础速度）。
+	want := float32(2) * wheelEditorStep
 	n.Attrs["onWheel"].(func(float32, float32, float32) bool)(0, 0, -2)
-	if y := stateFor(n).scrollY; y != 96 {
-		t.Fatalf("滚轮后 scrollY = %.1f，期望 96", y)
+	if y := stateFor(n).scrollY; y != want {
+		t.Fatalf("滚轮后 scrollY = %.1f，期望 %.1f", y, want)
 	}
 	renderer.PaintTree(ctx, []*runtime.VNode{n}, theme.Dark)
 	if len(got) != 1 {
 		t.Fatalf("滚动一次应通知一次，实际 %v", got)
 	}
-	if got[0] != 96 {
-		t.Fatalf("通知值 = %.1f，期望 96（|delta|*48）", got[0])
+	if got[0] != want {
+		t.Fatalf("通知值 = %.1f，期望 %.1f（|delta|*%.1f）", got[0], want, wheelEditorStep)
 	}
 
 	renderer.PaintTree(ctx, []*runtime.VNode{n}, theme.Dark)

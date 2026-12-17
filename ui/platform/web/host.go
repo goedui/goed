@@ -14,16 +14,19 @@ import (
 // Options 描述浏览器宿主。字段与 ui/platform/windows 的 Options 一一对应，
 // 由 ui/platform/run_js.go 装配；应用代码看不到这个结构。
 type Options struct {
-	Title   string
-	Width   int
-	Height  int
-	Dark    bool
-	Icon16  []byte
-	Icon32  []byte
-	Paint   func(ctx renderer.Context)
-	Pointer func(x, y float32, down, click bool)
+	Title      string
+	Width      int
+	Height     int
+	Dark       bool
+	Icon16     []byte
+	Icon32     []byte
+	Paint      func(ctx renderer.Context)
+	Pointer    func(x, y float32, down, click bool)
+	HandCursor func(x, y float32) bool
+	Cursor     runtime.CursorQuery
 	// RightPointer 报告右键，与 windows 宿主同名同义（见 platform.Options）。
 	RightPointer    func(x, y float32, down bool)
+	MiddlePointer   func(x, y float32)
 	Key             func(key int, char rune, down, ctrl, shift, alt bool)
 	Wheel           func(x, y, delta float32)
 	CtrlWheel       func(x, y, delta float32)
@@ -78,6 +81,7 @@ type host struct {
 	momentum    kineticScroll
 	momentumPan runtime.PanGesture
 	hovering    bool
+	cursor      pointerCursor
 	composing   bool
 	viewport    viewportLayout
 	imeCommit   compositionCommit
@@ -271,6 +275,7 @@ func (h *host) frame(_ js.Value, args []js.Value) any {
 		h.advanceMomentum(args[0].Float())
 	}
 	h.opts.Paint(h.ctx)
+	h.syncCursor()
 	h.syncInputFocus(false)
 	h.syncCaret()
 	return nil

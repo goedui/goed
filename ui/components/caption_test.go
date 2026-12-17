@@ -42,6 +42,38 @@ func TestWindowCaptionNilWithoutHostButtons(t *testing.T) {
 	}
 }
 
+func TestWindowCaptionCustomGeometryAndReset(t *testing.T) {
+	old := platform.CaptionButtons
+	platform.CaptionButtons = true
+	t.Cleanup(func() { platform.CaptionButtons = old; renderer.SetCaptionMetrics(0, 0) })
+	n := WindowCaption(runtime.Props{Style: runtime.Style{Width: 172.5, Height: 50}})
+	height, width := renderer.CaptionMetrics()
+	if height != 50 || width != 57.5 || n.OnClick != nil {
+		t.Fatalf("custom caption geometry: %.1f %.1f", height, width)
+	}
+	ctx := &mockContext{w: 1440, h: 900}
+	layoutCaption(ctx, n, 10, 12, n.Style.Width, n.Style.Height, renderer.TextStyle{}, theme.Dark)
+	platform.SetFrame(platform.FrameState{Hover: platform.CaptionMin, Active: true})
+	paintCaption(ctx, n, renderer.TextStyle{}, theme.Dark)
+	if n.X != 1267.5 || n.Y != 0 || n.H != 50 {
+		t.Fatalf("caption did not align to window: %+v", n)
+	}
+	found := false
+	for _, f := range ctx.fills {
+		if f.x == 1267.5 && f.w == 57.5 && f.h == 50 {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("custom hover rectangle did not match the caption size")
+	}
+	WindowCaption()
+	height, width = renderer.CaptionMetrics()
+	if height != renderer.TitleBarHeight || width != renderer.CaptionButtonWidth {
+		t.Fatal("default caption retained the previous page's dimensions")
+	}
+}
+
 func TestMenuBarReservesCaptionStrip(t *testing.T) {
 	old := platform.CaptionButtons
 	platform.CaptionButtons = true

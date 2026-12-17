@@ -34,9 +34,14 @@ var (
 	procInvalidateRect                = modUser32.NewProc("InvalidateRect")
 	procGetClientRect                 = modUser32.NewProc("GetClientRect")
 	procLoadCursorW                   = modUser32.NewProc("LoadCursorW")
+	procSetCursor                     = modUser32.NewProc("SetCursor")
+	procGetCursorPos                  = modUser32.NewProc("GetCursorPos")
 	procLoadIconW                     = modUser32.NewProc("LoadIconW")
+	procLoadImageW                    = modUser32.NewProc("LoadImageW")
 	procCreateIconFromResourceEx      = modUser32.NewProc("CreateIconFromResourceEx")
 	procDestroyIcon                   = modUser32.NewProc("DestroyIcon")
+	procSetClassLongPtrW              = modUser32.NewProc("SetClassLongPtrW")
+	procSetClassLongW                 = modUser32.NewProc("SetClassLongW")
 	procSendMessageW                  = modUser32.NewProc("SendMessageW")
 	procGetSystemMetrics              = modUser32.NewProc("GetSystemMetrics")
 	procGetSystemMetricsForDpi        = modUser32.NewProc("GetSystemMetricsForDpi")
@@ -92,6 +97,7 @@ const (
 	wmClose            = 0x0010
 	wmQuit             = 0x0012
 	wmEraseBkgnd       = 0x0014
+	wmSetCursor        = 0x0020
 	wmWindowPosChanged = 0x0047
 	wmNcCreate         = 0x0081
 	wmNcCalcSize       = 0x0083
@@ -105,6 +111,7 @@ const (
 	wmMouseMove        = 0x0200
 	wmLButtonDown      = 0x0201
 	wmLButtonUp        = 0x0202
+	wmMButtonDown      = 0x0207
 	wmRButtonDown      = 0x0204
 	wmRButtonUp        = 0x0205
 	wmKeyDown          = 0x0100
@@ -131,6 +138,8 @@ const (
 	csVRedraw = 0x0001
 
 	idcArrow       = 32512
+	idcIBeam       = 32513
+	idcHand        = 32649
 	idiApplication = 32512
 
 	smCxScreen       = 0
@@ -421,6 +430,7 @@ type winMsg struct {
 	lParam  uintptr
 	time    uint32
 	pt      point
+	private uint32
 }
 
 type wndClassExW struct {
@@ -461,7 +471,6 @@ type d2d1HwndRenderTargetProperties struct {
 	hwnd           uintptr
 	pixelSize      d2d1SizeU
 	presentOptions uint32
-	_              uint32
 }
 
 type d2d1Point2F struct {
@@ -582,6 +591,28 @@ func loadCursor(id uintptr) uintptr {
 func loadIcon(id uintptr) uintptr {
 	h, _, _ := procLoadIconW.Call(0, id)
 	return h
+}
+
+func loadModuleIcon(instance uintptr, size int) uintptr {
+	if instance == 0 || size <= 0 {
+		return 0
+	}
+	const imageIcon = 1
+	// Resource ID #1 matches winicon.Stamp's RT_GROUP_ICON ID.
+	h, _, _ := procLoadImageW.Call(instance, 1, imageIcon, uintptr(size), uintptr(size), 0)
+	return h
+}
+
+func setClassLongPtr(hwnd uintptr, index int32, value uintptr) {
+	if hwnd == 0 {
+		return
+	}
+	idx := uintptr(index)
+	if unsafe.Sizeof(uintptr(0)) == 4 {
+		procSetClassLongW.Call(hwnd, idx, value)
+		return
+	}
+	procSetClassLongPtrW.Call(hwnd, idx, value)
 }
 
 func enableDPI() {

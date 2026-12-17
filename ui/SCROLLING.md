@@ -1,3 +1,15 @@
+# 平滑滚轮
+
+应用通过 `ui.CreateApp(...).SmoothScrolling(true)` 启用；默认保持直接滚动。
+`Scroll`、overflow 容器和原生 Textarea / CodeEditor 共用 UI 线程的缓动，
+连续滚轮累计距离，反向时舍弃旧方向的待滚距离，到边界停止。
+行号区转发到编辑区，横向 overflow 标签栏使用横向偏移。
+
+动画按实际帧间隔推进，只修改偏移并刷新布局与命中，不要求组件重新渲染。
+点击、键盘、文本输入、触摸手势和 Ctrl+滚轮会立即停止动画；导航直接修改偏移、
+移除容器或打开模态层也会中止旧动画。自定义 `OnWheel` 保持同步调用，
+适用于终端鼠标报告、候选选择等不按像素滚动的操作。
+
 # Web 触摸滚动
 
 `Scroll` 和设置 `OverflowY/OverflowX: ui.OverflowAuto` 或 `ui.OverflowScroll` 的容器自动支持触摸惯性，无需应用自己注册 DOM 事件或启动动画计时器。

@@ -15,7 +15,7 @@ func (h *host) ensureTarget() error {
 	if h.hwnd == 0 || h.pixelW == 0 || h.pixelH == 0 {
 		return fmt.Errorf("github.com/goedui/goed/ui: 窗口尚未就绪")
 	}
-	rt, err := createHwndRenderTarget(h.d2d, h.hwnd, h.pixelW, h.pixelH, h.dpi)
+	rt, err := createWindowTarget(h.d2d, h.hwnd, h.pixelW, h.pixelH, h.dpi, h.opts.SoftwareRendering)
 	if err != nil {
 		return err
 	}
@@ -28,6 +28,7 @@ func (h *host) ensureTarget() error {
 	h.brush = brush
 	h.ctx.rt = rt
 	h.ctx.brush = brush
+	h.ctx.retained = false
 	return nil
 }
 
@@ -50,6 +51,7 @@ func (h *host) paint() {
 			h.opts.Paint(&h.ctx)
 		}
 	}()
+	h.syncCursor(false)
 
 	if border.A != 0 {
 		h.paintWindowBorder(border)
@@ -70,6 +72,7 @@ func (h *host) paint() {
 	if h.renderFailures.consecutive != 0 {
 		h.renderFailures.record(0)
 	}
+	h.ctx.retained = h.opts.SoftwareRendering
 	if !h.firstPaint {
 		h.firstPaint = true
 		log.Printf("ui: first frame presented (%dx%d, dpi=%.0f)", h.pixelW, h.pixelH, h.dpi)

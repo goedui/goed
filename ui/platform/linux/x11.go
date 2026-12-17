@@ -114,6 +114,10 @@ type x11api struct {
 	XConnectionNumber    unsafe.Pointer
 	XDefaultScreen       unsafe.Pointer
 	XFree                unsafe.Pointer
+	XCreateFontCursor    unsafe.Pointer
+	XDefineCursor        unsafe.Pointer
+	XUndefineCursor      unsafe.Pointer
+	XFreeCursor          unsafe.Pointer
 }
 
 const (
@@ -167,6 +171,10 @@ func loadX11() error {
 		dst  *unsafe.Pointer
 	}{
 		{"XOpenDisplay", &x.XOpenDisplay},
+		{"XCreateFontCursor", &x.XCreateFontCursor},
+		{"XDefineCursor", &x.XDefineCursor},
+		{"XUndefineCursor", &x.XUndefineCursor},
+		{"XFreeCursor", &x.XFreeCursor},
 		{"XCloseDisplay", &x.XCloseDisplay},
 		{"XRootWindow", &x.XRootWindow},
 		{"XDisplayWidth", &x.XDisplayWidth},

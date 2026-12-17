@@ -42,6 +42,25 @@ func TestNestedBuildUsesRunningToolchain(t *testing.T) {
 	}
 }
 
+func TestBuildTargetUsesNestedModuleRoot(t *testing.T) {
+	dir := t.TempDir()
+	nested := filepath.Join(dir, "app")
+	if err := os.Mkdir(nested, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(nested, "go.mod"), []byte("module nested\n\ngo 1.23\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gotDir, gotPkg := buildTarget(nested)
+	if gotDir != nested || gotPkg != "." {
+		t.Fatalf("nested build target = %q, %q", gotDir, gotPkg)
+	}
+	gotDir, gotPkg = buildTarget("./ui")
+	if gotDir != "." || gotPkg != "./ui" {
+		t.Fatalf("workspace package build target = %q, %q", gotDir, gotPkg)
+	}
+}
+
 func TestBuildToolchainHelper(t *testing.T) {
 	if os.Getenv("GO_BUILD_TOOLCHAIN_HELPER") != "1" {
 		return

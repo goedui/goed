@@ -7,6 +7,7 @@ type layoutStyleKey struct {
 	size, spacing, dpi float32
 	weight             int
 	italic, nowrap     bool
+	tabSize            int
 }
 
 // Text and width alone cannot identify a layout after a font or DPI change.
@@ -14,7 +15,7 @@ func prepareLayoutStyle(ctx renderer.Context, st *editState, style renderer.Text
 	if st == nil {
 		return
 	}
-	key := layoutStyleKey{style.FontFamily, style.FontSize, style.LineSpacing, ctx.DPI(), style.Weight, style.Italic, style.NoWrap}
+	key := layoutStyleKey{style.FontFamily, style.FontSize, style.LineSpacing, ctx.DPI(), style.Weight, style.Italic, style.NoWrap, style.CodeTabSize}
 	if st.layoutStyle != key {
 		st.dropLayout()
 		st.glyphW = nil
@@ -59,7 +60,12 @@ func glyphWidth(ctx renderer.Context, st *editState, r rune, style renderer.Text
 			return w
 		}
 	}
-	w, _ := ctx.MeasureText(string(r), 0, style)
+	var w float32
+	if r == '\t' && style.CodeTabSize > 0 {
+		w = glyphWidth(ctx, st, ' ', style) * float32(style.CodeTabSize)
+	} else {
+		w, _ = ctx.MeasureText(string(r), 0, style)
+	}
 	if st != nil {
 		st.glyphW[r] = w
 	}

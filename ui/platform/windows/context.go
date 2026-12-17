@@ -3,6 +3,7 @@
 package windows
 
 import (
+	"crypto/sha256"
 	"math"
 	"os"
 	"runtime"
@@ -40,6 +41,8 @@ type d2dContext struct {
 	locale      []uint16
 	formats     map[formatKey]com
 	formatOrder []formatKey
+	layouts     textLayouts
+	retained    bool
 	// families 缓存「font-family 列表 -> 挑中的族名」，避免每个新字号都把整条
 	// 列表拿去查一遍系统字体集合（见 pickFamily）。
 	families   map[string]string
@@ -53,9 +56,10 @@ type d2dContext struct {
 	dpi        float32
 }
 
-func (c *d2dContext) Width() float32  { return c.width }
-func (c *d2dContext) Height() float32 { return c.height }
-func (c *d2dContext) DPI() float32    { return c.dpi }
+func (c *d2dContext) Width() float32     { return c.width }
+func (c *d2dContext) Height() float32    { return c.height }
+func (c *d2dContext) DPI() float32       { return c.dpi }
+func (c *d2dContext) RetainsFrame() bool { return c.retained }
 
 func (c *d2dContext) Clear(col renderer.Color) {
 	if c.rt == 0 {
@@ -70,8 +74,18 @@ func (c *d2dContext) FillRect(x, y, w, h float32, col renderer.Color) {
 	if c.rt == 0 || c.brush == 0 || w <= 0 || h <= 0 {
 		return
 	}
-	c.setBrush(col)
+	// Align thin hairlines (dividers, rules) to device-pixel boundaries so 1px bars stay crisp.
+	s := dpiScale(c.dpi)
 	rc := d2d1RectF{x, y, x + w, y + h}
+	if w*s <= 1.5 {
+		sx := snapPixel(x, c.dpi)
+		rc.left, rc.right = sx, sx+max(w, 1/s)
+	}
+	if h*s <= 1.5 {
+		sy := snapPixel(y, c.dpi)
+		rc.top, rc.bottom = sy, sy+max(h, 1/s)
+	}
+	c.setBrush(col)
 	syscall.SyscallN(
 		c.rt.slot(idxFillRectangle),
 		uintptr(c.rt),
@@ -79,27 +93,6 @@ func (c *d2dContext) FillRect(x, y, w, h float32, col renderer.Color) {
 		uintptr(c.brush),
 	)
 	runtime.KeepAlive(rc)
-}
-
-func (c *d2dContext) DrawLine(x1, y1, x2, y2 float32, col renderer.Color, width float32) {
-	if c.rt == 0 || c.brush == 0 {
-		return
-	}
-	if width <= 0 {
-		width = 1
-	}
-	c.setBrush(col)
-	p0 := uintptr(uint64(math.Float32bits(x1)) | uint64(math.Float32bits(y1))<<32)
-	p1 := uintptr(uint64(math.Float32bits(x2)) | uint64(math.Float32bits(y2))<<32)
-	syscall.SyscallN(
-		c.rt.slot(idxDrawLine),
-		uintptr(c.rt),
-		p0,
-		p1,
-		uintptr(c.brush),
-		uintptr(math.Float32bits(width)),
-		0,
-	)
 }
 
 func (c *d2dContext) DrawText(text string, x, y, maxW, maxH float32, style renderer.TextStyle) {
@@ -116,13 +109,20 @@ func (c *d2dContext) DrawText(text string, x, y, maxW, maxH float32, style rende
 	if maxH <= 0 {
 		maxH = c.height
 	}
+	sx, sy := snapPixel(x, c.dpi), snapPixel(y, c.dpi)
 	c.setBrush(style.Color)
+	if c.layouts.draw(c, format, text, sx, sy, maxW, maxH, style) {
+		return
+	}
 	buf, n := utf16Buf(text)
 	if n == 0 {
 		return
 	}
-	rc := d2d1RectF{x, y, x + maxW, y + maxH}
+	rc := d2d1RectF{sx, sy, sx + maxW, sy + maxH}
 	opts := uintptr(d2dDrawTextClip) | c.textOptions
+	if style.ViewportClipped {
+		opts &^= d2dDrawTextClip
+	}
 	syscall.SyscallN(
 		c.rt.slot(idxDrawText),
 		uintptr(c.rt),
@@ -245,7 +245,7 @@ func systemFontCollection(dwrite com) com {
 
 // familyInstalled 报告族名在系统字体集合里存不存在。
 func familyInstalled(dwrite com, name string) bool {
-	coll := systemFontCollection(dwrite)
+	coll := fontCollectionForFamily(dwrite, name)
 	if coll == 0 || name == "" {
 		return false
 	}
@@ -275,7 +275,7 @@ var (
 
 // findFontFamily 按族名取 IDWriteFontFamily。取不到返回 0。
 func findFontFamily(dwrite com, name string) com {
-	coll := systemFontCollection(dwrite)
+	coll := fontCollectionForFamily(dwrite, name)
 	if coll == 0 || name == "" {
 		return 0
 	}
@@ -335,8 +335,10 @@ func familyCoversText(dwrite com, name, text string) bool {
 	if fam == 0 || text == "" {
 		return false
 	}
+	digest := sha256.Sum256([]byte(text))
+	key := name + "\x00" + string(digest[:])
 	fontFamiliesMu.Lock()
-	if v, ok := glyphCoverage[name+"\x00"+text]; ok {
+	if v, ok := glyphCoverage[key]; ok {
 		fontFamiliesMu.Unlock()
 		return v
 	}
@@ -373,10 +375,10 @@ func familyCoversText(dwrite com, name, text string) bool {
 		}
 	}
 	fontFamiliesMu.Lock()
-	if len(glyphCoverage) > 512 {
+	if len(glyphCoverage) >= 512 {
 		glyphCoverage = make(map[string]bool, 512)
 	}
-	glyphCoverage[name+"\x00"+text] = ok
+	glyphCoverage[key] = ok
 	fontFamiliesMu.Unlock()
 	return ok
 }
@@ -459,7 +461,7 @@ func (c *d2dContext) textFormat(style renderer.TextStyle, text string) com {
 	if os.Getenv("TFTRACE") != "" {
 		println("TF family=", family, "len=", len(c.locale), "size=", int(size), "valign=", int(style.VAlign))
 	}
-	f, err := createTextFormat(c.dwrite, utf16Ptr(family), size, weight, fontStyle, loc)
+	f, err := createTextFormatWithCollection(c.dwrite, privateFontCollection(family), utf16Ptr(family), size, weight, fontStyle, loc)
 	if err != nil && family != theme.Default.FontFamily {
 		f, err = createTextFormat(c.dwrite, utf16Ptr(theme.Default.FontFamily), size, weight, fontStyle, loc)
 	}
@@ -504,6 +506,7 @@ func (c *d2dContext) textFormat(style renderer.TextStyle, text string) com {
 }
 
 func (c *d2dContext) releaseFormats() {
+	c.layouts.clear()
 	for k, f := range c.formats {
 		release(f)
 		delete(c.formats, k)

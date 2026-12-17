@@ -36,6 +36,7 @@ const (
 	d2d1BitmapInterpLinear          = 1
 	d2d1BitmapInterpNearest         = 0
 	d2d1AntialiasPerPrimitive       = 0
+	d2d1AntialiasAliased            = 1
 	d2d1LayerOptionsNone            = 0
 
 	// 水印旋转用的变换对：SetTransform=30 夹在 DrawGlyphRun(29) 与
@@ -124,6 +125,35 @@ type d2d1BitmapProperties struct {
 	dpiY        float32
 }
 
+func (c *d2dContext) DrawLine(x1, y1, x2, y2 float32, col renderer.Color, width float32) {
+	if c.rt == 0 || c.brush == 0 {
+		return
+	}
+	if width <= 0 {
+		width = 1
+	}
+	if width <= 1.05 {
+		if x1 == x2 {
+			x, sw := snapStrokeAxis(x1, width, c.dpi)
+			x1, x2, width = x, x, sw
+		} else if y1 == y2 {
+			y, sw := snapStrokeAxis(y1, width, c.dpi)
+			y1, y2, width = y, y, sw
+		}
+	}
+	c.setBrush(col)
+	if unsafe.Sizeof(uintptr(0)) == 4 {
+		syscall.SyscallN(c.rt.slot(idxDrawLine), uintptr(c.rt),
+			uintptr(math.Float32bits(x1)), uintptr(math.Float32bits(y1)),
+			uintptr(math.Float32bits(x2)), uintptr(math.Float32bits(y2)),
+			uintptr(c.brush), uintptr(math.Float32bits(width)), 0)
+	} else {
+		syscall.SyscallN(c.rt.slot(idxDrawLine), uintptr(c.rt),
+			packPoint(d2d1Point2F{x1, y1}), packPoint(d2d1Point2F{x2, y2}),
+			uintptr(c.brush), uintptr(math.Float32bits(width)), 0)
+	}
+}
+
 func (c *d2dContext) FillRoundedRect(x, y, w, h, r float32, col renderer.Color) {
 	if c.rt == 0 || c.brush == 0 || w <= 0 || h <= 0 {
 		return
@@ -175,17 +205,18 @@ func (c *d2dContext) DrawRoundedRect(x, y, w, h, r float32, col renderer.Color, 
 		r = limit / 2
 	}
 	c.setBrush(col)
+	rc, sr, sw := snapStrokeRect(x, y, w, h, r, width, c.dpi)
 	rr := d2d1RoundedRect{
-		rect:    d2d1RectF{x, y, x + w, y + h},
-		radiusX: r,
-		radiusY: r,
+		rect:    rc,
+		radiusX: sr,
+		radiusY: sr,
 	}
 	syscall.SyscallN(
 		c.rt.slot(idxDrawRoundedRectangle),
 		uintptr(c.rt),
 		uintptr(unsafe.Pointer(&rr)),
 		uintptr(c.brush),
-		uintptr(math.Float32bits(width)),
+		uintptr(math.Float32bits(sw)),
 		0,
 	)
 	runtime.KeepAlive(rr)
@@ -199,13 +230,13 @@ func (c *d2dContext) DrawRect(x, y, w, h float32, col renderer.Color, width floa
 		width = 1
 	}
 	c.setBrush(col)
-	rc := d2d1RectF{x, y, x + w, y + h}
+	rc, _, sw := snapStrokeRect(x, y, w, h, 0, width, c.dpi)
 	syscall.SyscallN(
 		c.rt.slot(idxDrawRectangle),
 		uintptr(c.rt),
 		uintptr(unsafe.Pointer(&rc)),
 		uintptr(c.brush),
-		uintptr(math.Float32bits(width)),
+		uintptr(math.Float32bits(sw)),
 		0,
 	)
 	runtime.KeepAlive(rc)
@@ -216,11 +247,15 @@ func (c *d2dContext) PushClip(x, y, w, h float32) {
 		return
 	}
 	rc := d2d1RectF{x, y, x + w, y + h}
+	mode := uintptr(d2d1AntialiasPerPrimitive)
+	if c.retained {
+		mode = d2d1AntialiasAliased
+	}
 	syscall.SyscallN(
 		c.rt.slot(idxPushAxisAlignedClip),
 		uintptr(c.rt),
 		uintptr(unsafe.Pointer(&rc)),
-		uintptr(d2d1AntialiasPerPrimitive),
+		mode,
 	)
 	runtime.KeepAlive(rc)
 }

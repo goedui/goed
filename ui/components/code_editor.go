@@ -3,8 +3,8 @@ package components
 import (
 	"sort"
 	"strconv"
-	"strings"
 
+	"github.com/goedui/goed/ui/platform"
 	"github.com/goedui/goed/ui/renderer"
 	"github.com/goedui/goed/ui/runtime"
 )
@@ -15,13 +15,30 @@ type codeEditorProps struct {
 }
 
 type CodeEditorOptions struct {
-	Language        string
-	Breakpoints     []int
-	CurrentLine     int
-	WordWrap        bool
-	HideLineNumbers bool
-	OnLineClick     func(int)
-	OnCaretChange   func(int, int)
+	Language              string
+	Breakpoints           []int
+	DisabledBreakpoints   []int
+	UnverifiedBreakpoints []int
+	TemporaryBreakpoints  []int
+	CurrentLine           int
+	WordWrap              bool
+	HideLineNumbers       bool
+	UndoByteLimit         int
+	GutterWidth           float32
+	LineHeight            float32
+	TabSize               int
+	IndependentScroll     bool
+	OnLineClick           func(int)
+	OnLineClickModifiers  func(int, bool, bool)
+	OnLineContextMenu     func(int)
+	OnLineMiddleClick     func(int)
+	OnCaretChange         func(int, int)
+	// Offsets are UTF-8 bytes in source text, independent of wrapping and scrolling.
+	OnDefinition func(int)
+	OnHover      func(offset int, x, y float32)
+	// DefinitionRange returns the source range emphasized during Ctrl-hover, or an empty range.
+	DefinitionRange func(offset int) (from, to int)
+	DefinitionColor runtime.Color
 }
 
 func CodeEditorWith(p runtime.Props, options CodeEditorOptions) *runtime.VNode {
@@ -62,46 +79,82 @@ var codeEditorView = runtime.Component(func(ctx *runtime.SetupContext) func() *r
 		}
 		p.Nowrap = !marks.WordWrap
 		p.Borderless = true
+		gutterScroll := float32(-1)
 		originalScroll := p.OnScroll
 		p.OnScroll = func(y float32) {
 			if originalScroll != nil {
 				originalScroll(y)
 			}
-			ctx.Invalidate()
+			// Caret reveal happens while painting the textarea, after the gutter.
+			if y != gutterScroll {
+				platform.RequestFrame()
+			}
 		}
 		area := Textarea(p)
+		if marks.LineHeight > 0 {
+			area.Attrs["lineSpacing"] = marks.LineHeight
+		}
 		area.Attrs["codeLanguage"] = cfg.language
+		if marks.TabSize > 0 && cfg.language != "" {
+			area.Attrs["codeTabSize"] = min(marks.TabSize, 16)
+		}
 		area.Attrs["codeLogicalLines"] = true
+		if marks.UndoByteLimit > 0 {
+			area.Attrs["undoByteLimit"] = marks.UndoByteLimit
+		}
+		bindCodeNavigation(area, marks)
 		gutterWidth := float32(56)
+		if marks.GutterWidth > 0 {
+			gutterWidth = marks.GutterWidth
+		}
 		if marks.HideLineNumbers {
 			gutterWidth = 18
 		}
-		gutter := Canvas(runtime.Props{ID: p.ID + "-gutter", Style: runtime.Style{Width: gutterWidth, Background: p.Style.Background}, OnPointerDown: func() {
-			if marks.OnLineClick == nil {
-				return
+		lineAt := func(x, y float32) int {
+			if marks.OnLineClick == nil && marks.OnLineClickModifiers == nil && marks.OnLineContextMenu == nil && marks.OnLineMiddleClick == nil {
+				return 0
 			}
 			st := textareaState(p.ID)
 			if st == nil || st.layout == nil {
-				return
+				return 0
 			}
-			_, y := renderer.PointerPos()
 			g := runtime.FindByID(renderer.LayoutRoot(), p.ID+"-gutter")
 			if g == nil {
-				return
+				return 0
 			}
 			line := int((y-g.Y-inputTopPad+st.scrollY)/st.layout.lineH) + 1
 			if marks.WordWrap {
 				off := st.layout.lineByteStart(line - 1)
 				line = sort.Search(len(lineStarts), func(i int) bool { return lineStarts[i] > off })
 			}
-			if line > 0 {
+			return line
+		}
+		gutter := Canvas(runtime.Props{ID: p.ID + "-gutter", Style: runtime.Style{Width: gutterWidth, Background: p.Style.Background}, OnPointerDown: func() {
+			x, y := renderer.PointerPos()
+			line := lineAt(x, y)
+			if line < 1 {
+				return
+			}
+			_, shift, alt := runtime.KeyModifiers()
+			if marks.OnLineClickModifiers != nil {
+				marks.OnLineClickModifiers(line, shift, alt)
+			} else if marks.OnLineClick != nil {
 				marks.OnLineClick(line)
+			}
+		}, OnMiddlePointer: func(x, y float32) {
+			if line := lineAt(x, y); line > 0 && marks.OnLineMiddleClick != nil {
+				marks.OnLineMiddleClick(line)
+			}
+		}, OnContextMenu: func(x, y float32) {
+			if line := lineAt(x, y); line > 0 && marks.OnLineContextMenu != nil {
+				marks.OnLineContextMenu(line)
 			}
 		}, OnPaint: func(c renderer.Context, x, y, w, h float32) {
 			st := textareaState(p.ID)
 			if st == nil || st.layout == nil || st.layout.lineH <= 0 {
 				return
 			}
+			gutterScroll = st.scrollY
 			lineH := st.layout.lineH
 			first := max(0, int(st.scrollY/lineH))
 			last := min(st.layout.maxLine, first+int(h/lineH)+2)
@@ -126,7 +179,15 @@ var codeEditorView = runtime.Component(func(ctx *runtime.SetupContext) func() *r
 				}
 				for _, bp := range marks.Breakpoints {
 					if bp == logical+1 && !continuation {
-						c.FillRoundedRect(x+2, y+inputTopPad+float32(line)*lineH-st.scrollY+lineH/2-4, 8, 8, 4, renderer.RGB(227, 83, 91))
+						color := renderer.RGB(227, 83, 91)
+						if containsLine(marks.DisabledBreakpoints, bp) {
+							color = renderer.RGB(118, 123, 132)
+						} else if containsLine(marks.UnverifiedBreakpoints, bp) {
+							color = renderer.RGB(235, 166, 52)
+						} else if containsLine(marks.TemporaryBreakpoints, bp) {
+							color = renderer.RGB(67, 165, 205)
+						}
+						c.FillRoundedRect(x+2, y+inputTopPad+float32(line)*lineH-st.scrollY+lineH/2-4, 8, 8, 4, color)
 						break
 					}
 				}
@@ -139,79 +200,121 @@ var codeEditorView = runtime.Component(func(ctx *runtime.SetupContext) func() *r
 				}
 			}
 		}})
-		return HStack(runtime.Props{Style: runtime.Style{Flex: 1, Align: runtime.Stretch, Background: p.Style.Background}}, gutter, area)
+		gutter.Attrs["onWheel"] = area.Attrs["onWheel"]
+		gutter.Attrs["wheelTarget"] = area
+		block := HStack(runtime.Props{Style: runtime.Style{Flex: 1, Align: runtime.Stretch, Background: p.Style.Background}}, gutter, area)
+		if marks.IndependentScroll {
+			area.Attrs["scrollSurface"] = block
+		}
+		return block
 	}
 })
 
+func containsLine(lines []int, line int) bool {
+	for _, candidate := range lines {
+		if candidate == line {
+			return true
+		}
+	}
+	return false
+}
+
 func paintCodeText(ctx renderer.Context, n *runtime.VNode, text string, x, y, w, h, lineH float32, style renderer.TextStyle) bool {
 	language := renderer.AttrString(n, "codeLanguage")
-	if language == "" {
+	if language == "" || lineH <= 0 {
 		return false
 	}
-	lines := strings.Split(text, "\n")
+	st := stateFor(n)
 	if !style.NoWrap {
-		st := stateFor(n)
-		if st.layout == nil {
+		if st.layout == nil || st.layout.lineH <= 0 {
 			return false
 		}
-		lines = nil
 		first := max(0, int(st.scrollY/lineH))
 		last := min(st.layout.maxLine, first+int(n.H/lineH)+2)
 		for line := first; line <= last; line++ {
 			start := st.layout.lineByteStart(line)
-			end := len(st.layout.text)
-			if line < st.layout.maxLine {
-				end = st.layout.lineByteStart(line + 1)
+			end := st.layout.lineEnd(line)
+			lineY := y + float32(line-first)*lineH
+			if lineY > n.Y+n.H {
+				break
 			}
-			lines = append(lines, strings.TrimSuffix(st.layout.text[start:end], "\n"))
+			if lineY+lineH >= n.Y && start <= end && end <= len(st.layout.text) {
+				paintCodeLine(ctx, st.layout.text[start:end], x, lineY, w, lineH, style, language, n, st)
+			}
 		}
-		style.NoWrap = true
+		return true
 	}
-	light := n.Style.Background.R+n.Style.Background.G+n.Style.Background.B > 1.5
-	style.LineSpacing = lineH
-	for _, line := range lines {
+	for start := 0; start <= len(text); {
 		if y > n.Y+n.H {
 			break
 		}
+		end := start
+		for end < len(text) && text[end] != '\n' {
+			end++
+		}
 		if y+lineH >= n.Y {
-			at := x
-			for _, run := range highlightCode(line, language) {
-				part := style
-				part.Color = renderer.ColorFrom(run.Color)
-				if light {
-					switch run.Color {
-					case runtime.RGB(106, 153, 85):
-						part.Color = renderer.RGB(115, 120, 130)
-					case runtime.RGB(206, 145, 120):
-						part.Color = renderer.RGB(42, 122, 69)
-					case runtime.RGB(86, 156, 214):
-						part.Color = renderer.RGB(0, 74, 170)
-					case runtime.RGB(181, 206, 168):
-						part.Color = renderer.RGB(23, 124, 143)
-					default:
-						part.Color = style.Color
-					}
-				} else {
-					switch run.Color {
-					case runtime.RGB(106, 153, 85):
-						part.Color = renderer.RGB(122, 126, 133)
-					case runtime.RGB(206, 145, 120):
-						part.Color = renderer.RGB(106, 171, 115)
-					case runtime.RGB(86, 156, 214):
-						part.Color = renderer.RGB(207, 142, 109)
-					case runtime.RGB(181, 206, 168):
-						part.Color = renderer.RGB(42, 172, 184)
-					}
-				}
-				if language == "gitignore" {
-					part.Color = renderer.RGB(123, 135, 154)
-				}
-				ctx.DrawText(run.Text, at, y, w+8192, lineH, part)
-				width, _ := ctx.MeasureText(run.Text, 0, part)
-				at += width
-			}
+			paintCodeLine(ctx, text[start:end], x, y, w, lineH, style, language, n, st)
 		}
 		y += lineH
+		if end == len(text) {
+			break
+		}
+		start = end + 1
 	}
 	return true
+}
+
+func paintCodeLine(ctx renderer.Context, line string, x, y, w, lineH float32, style renderer.TextStyle, language string, n *runtime.VNode, st *editState) {
+	light := n.Style.Background.R+n.Style.Background.G+n.Style.Background.B > 1.5
+	style.LineSpacing = lineH
+	style.NoWrap = true
+	style.ViewportClipped = true
+	at := x
+	for _, run := range st.codeCache.runs(ctx, line, language, style) {
+		part := style
+		part.Color = renderer.ColorFrom(run.Color)
+		if language == "md" || language == "markdown" || language == "mdown" {
+			if run.Color == runtime.RGB(212, 212, 212) {
+				part.Color = style.Color
+			} else if light {
+				switch run.Color {
+				case runtime.RGB(207, 142, 109):
+					part.Color = renderer.RGB(157, 71, 21)
+				case runtime.RGB(106, 171, 115):
+					part.Color = renderer.RGB(42, 122, 69)
+				case runtime.RGB(86, 156, 214):
+					part.Color = renderer.RGB(0, 74, 170)
+				}
+			}
+		} else if light {
+			switch run.Color {
+			case runtime.RGB(106, 153, 85):
+				part.Color = renderer.RGB(115, 120, 130)
+			case runtime.RGB(206, 145, 120):
+				part.Color = renderer.RGB(42, 122, 69)
+			case runtime.RGB(86, 156, 214):
+				part.Color = renderer.RGB(0, 74, 170)
+			case runtime.RGB(181, 206, 168):
+				part.Color = renderer.RGB(23, 124, 143)
+			default:
+				part.Color = style.Color
+			}
+		} else {
+			switch run.Color {
+			case runtime.RGB(106, 153, 85):
+				part.Color = renderer.RGB(122, 126, 133)
+			case runtime.RGB(206, 145, 120):
+				part.Color = renderer.RGB(106, 171, 115)
+			case runtime.RGB(86, 156, 214):
+				part.Color = renderer.RGB(207, 142, 109)
+			case runtime.RGB(181, 206, 168):
+				part.Color = renderer.RGB(42, 172, 184)
+			}
+		}
+		if language == "gitignore" {
+			part.Color = renderer.RGB(123, 135, 154)
+		}
+		ctx.DrawText(run.Text, at, y, w+8192, lineH, part)
+		at += run.width
+	}
 }

@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"os"
+	"time"
 
 	"github.com/goedui/goed/ui/components"
 	"github.com/goedui/goed/ui/platform"
@@ -21,14 +22,16 @@ type App struct {
 	theme  theme.Theme
 	// continuous 为 true 时根组件每帧都重建（标题栏本来如此），供游戏、
 	// 动画这类「状态每帧都变」的场景使用。事件驱动的界面应保持 false。
-	continuous bool
+	continuous      bool
+	smoothScrolling bool
 	// appTitleBar 为 true 时应用自己画窗口顶部那一条，框架不占那 32 DIP。
 	appTitleBar bool
 	// noCaptionButtons 关掉顶部条右侧系统按钮的命中区，见 HideCaptionButtons。
-	noCaptionButtons bool
-	noWindowBorder   bool
-	titleStyle       runtime.Style
-	icon             []byte
+	noCaptionButtons  bool
+	noWindowBorder    bool
+	softwareRendering bool
+	titleStyle        runtime.Style
+	icon              []byte
 	// dropFiles 是「从资源管理器拖进窗口」的回调；nil = 不接受拖入。
 	dropFiles func(paths []string)
 }
@@ -81,6 +84,12 @@ func (a *App) Size(width, height int) *App {
 		a.width = width
 		a.height = height
 	}
+	return a
+}
+
+// SoftwareRendering avoids allocating a Direct3D device for memory-limited Windows apps.
+func (a *App) SoftwareRendering(enabled bool) *App {
+	a.softwareRendering = enabled
 	return a
 }
 
@@ -237,6 +246,8 @@ func (a *App) Run() error {
 	}
 
 	var dirty = true
+	var wheel wheelAnimation
+	defer wheel.stop()
 	invalidate := func() {
 		dirty = true
 		platform.RequestFrame()
@@ -261,6 +272,7 @@ func (a *App) Run() error {
 		dragTarget            *runtime.VNode
 		hover                 runtime.HoverState
 		hits                  []runtime.Hit
+		cursorHits            []runtime.Hit
 		tree                  []*runtime.VNode
 		// hitW / hitH 是采集 hits 时的绘制表面尺寸，haveHits 表示已经采过。
 		// 命中区必须「在布局之后」采集：节点的 X/Y/W/H 是 PaintTree 写进去的，
@@ -286,11 +298,23 @@ func (a *App) Run() error {
 	platform.AppTitleBar = a.appTitleBar
 
 	contextMenuAt := func(x, y float32) bool {
+		wheel.stop()
 		n := runtime.HitNode(tree, x, y)
 		if n == nil {
 			return false
 		}
 		fn, ok := n.Attrs["onContextMenu"].(func(float32, float32))
+		if (!ok || fn == nil) && scrollDragNode(n) {
+			if anc := findAncestor(tree, n, func(cand *runtime.VNode) bool {
+				if cand.Attrs == nil {
+					return false
+				}
+				f, ok := cand.Attrs["onContextMenu"].(func(float32, float32))
+				return ok && f != nil
+			}); anc != nil {
+				fn, ok = anc.Attrs["onContextMenu"].(func(float32, float32))
+			}
+		}
 		if !ok || fn == nil {
 			return false
 		}
@@ -299,18 +323,22 @@ func (a *App) Run() error {
 		return true
 	}
 	err := platform.Run(platform.Options{
-		Title:          title,
-		Width:          a.width,
-		Height:         a.height,
-		Dark:           activeTheme.DarkMode(),
-		DarkMode:       func() bool { return activeTheme.DarkMode() },
-		NoWindowBorder: a.noWindowBorder,
-		Icon16:         iconImage(a.icon, 16),
-		Icon32:         iconImage(a.icon, 32),
+		Title:             title,
+		Width:             a.width,
+		Height:            a.height,
+		Dark:              activeTheme.DarkMode(),
+		DarkMode:          func() bool { return activeTheme.DarkMode() },
+		NoWindowBorder:    a.noWindowBorder,
+		SoftwareRendering: a.softwareRendering,
+		Icon16:            iconImage(a.icon, 16),
+		Icon32:            iconImage(a.icon, 32),
 		// 自绘标题栏时，顶部条里属于应用的控件要交回客户区，见 hitTest。
 		ClientHitTest:    clientHitTest,
 		NoCaptionButtons: a.noCaptionButtons,
-		DropFiles:        a.dropFiles,
+		Cursor: func(x, y float32) runtime.CursorShape {
+			return runtime.CursorAt(cursorHits, x, y)
+		},
+		DropFiles: a.dropFiles,
 		Close: func() bool {
 			if closeGuard == nil {
 				return true
@@ -318,6 +346,12 @@ func (a *App) Run() error {
 			return closeGuard()
 		},
 		Paint: func(ctx renderer.Context) {
+			frameStart := time.Now()
+			surface := wheel.Surface()
+			scrolled := wheel.Advance(tree, frameStart)
+			if scrolled {
+				hitsMoved = true
+			}
 			renderer.SetPointer(px, py, down)
 			w, h := ctx.Width(), ctx.Height()
 			rebuilt := a.continuous || dirty || !haveHits || w != hitW || h != hitH
@@ -345,9 +379,14 @@ func (a *App) Run() error {
 			}
 			tree = append(tree, tb...)
 			tree = append(tree, nodes...)
-			renderer.PaintTree(ctx, tree, activeTheme)
-			if rebuilt || hitsMoved {
+			if rebuilt || !scrolled || !renderer.PaintScrollSurface(ctx, tree, surface, activeTheme) {
+				renderer.PaintTree(ctx, tree, activeTheme)
+			}
+			// 滚动条拖拽或平滑滚轮滑行中延迟全树 CollectHits/CollectCursorHits，
+			// 等松手或滑行停稳再一次性刷新，大幅降低滚屏时的 CPU 占用。
+			if rebuilt || (hitsMoved && !components.ScrollDragging() && !wheel.Active()) {
 				hits = runtime.CollectHits(tree)
+				cursorHits = runtime.CollectCursorHits(tree)
 				hitW, hitH = w, h
 				haveHits = true
 				hitsMoved = false
@@ -359,11 +398,13 @@ func (a *App) Run() error {
 			if testPaint != nil {
 				testPaint(ctx)
 			}
+			wheel.schedule(frameStart)
 		},
 		Pointer: func(x, y float32, isDown, click bool) {
 			downChanged := down != isDown
 			wasDown := down
 			if !wasDown && isDown {
+				wheel.stop()
 				pointerStartX, startY = x, y
 				pointerMoved = false
 			}
@@ -371,9 +412,14 @@ func (a *App) Run() error {
 				pointerMoved = true
 			}
 			isClick := click && !pointerMoved
+			scrollbarChanged := components.ScrollbarHoverChanged(tree, px, py, x, y)
 			px, py, down = x, y, isDown
 			renderer.SetPointer(px, py, down)
-			hoverChanged := hover.Update(hits, px, py)
+			draggingScrollbar := wasDown && isDown && dragTarget != nil && scrollDragNode(dragTarget) && components.ScrollDragging()
+			hoverChanged := false
+			if !draggingScrollbar {
+				hoverChanged = hover.Update(hits, px, py)
+			}
 			redraw := func() {
 				platform.RequestFrame()
 			}
@@ -399,10 +445,17 @@ func (a *App) Run() error {
 				return
 			}
 			if wasDown && !isDown {
+				wasScrollDrag := components.ScrollDragging()
 				editDrag = false
 				dragTarget = nil
 				pointerMoved = false
 				components.EndScrollDrag()
+				if wasScrollDrag {
+					hitsMoved = true
+					dirty = false
+					redraw()
+					return
+				}
 			}
 			if !wasDown && isDown {
 				dirty = true
@@ -420,9 +473,34 @@ func (a *App) Run() error {
 						fmt.Printf("[hit] x=%.0f y=%.0f -> nil\n", x, y)
 					}
 				}
+				if n != nil {
+					// 如果指针落在可滚祖先的滚动条轨道/滑块上，优先交给滚动条拖拽，
+					// 防止全宽可拖选内容（如预览正文）盖住右侧滚动条。
+					if !scrollDragNode(n) || !components.HitScrollbar(n, x, y) {
+						if sb := findAncestor(tree, n, func(cand *runtime.VNode) bool {
+							return scrollDragNode(cand) && components.HitScrollbar(cand, x, y)
+						}); sb != nil {
+							n = sb
+						}
+					}
+				}
 				if n != nil && n.Attrs != nil {
 					if fn, ok := n.Attrs["onPointerDown"].(func()); ok {
 						fn()
+						if scrollDragNode(n) && !components.ScrollDragging() {
+							// 点在嵌套横向滚动容器（如代码块/表格）的内容区而未抓住滚动条时，
+							// 交给外层自定义交互节点（如预览文字选区）处理。
+							if anc := findAncestor(tree, n, func(cand *runtime.VNode) bool {
+								if cand.Attrs == nil || scrollDragNode(cand) {
+									return false
+								}
+								_, ok := cand.Attrs["onPointerDown"].(func())
+								return ok
+							}); anc != nil {
+								anc.Attrs["onPointerDown"].(func())()
+								n = anc
+							}
+						}
 						// 纯滚动容器（引擎补的拖拽回调）不算「正在编辑」：
 						// 点它里面的空白处仍要让输入框失焦，否则焦点会卡住。
 						editDrag = !scrollDragNode(n)
@@ -440,8 +518,8 @@ func (a *App) Run() error {
 					fn()
 					if scrollDragNode(dragTarget) {
 						// 滚动条拖拽只改偏移，重排一次就够，不必重建组件树；
-						// 没真抓住滑块（按在容器空白处）就完全不用重绘。
-						if components.ScrollDragging() {
+						// 没真抓住滑块或偏移未变化（顶/底或横向微移）就完全不用重绘。
+						if components.ScrollDragging() && components.ScrollDragMoved() {
 							hitsMoved = true
 							platform.RequestFrame()
 						}
@@ -450,7 +528,7 @@ func (a *App) Run() error {
 					}
 				}
 			}
-			if hoverChanged || downChanged || dirty {
+			if hoverChanged || scrollbarChanged || downChanged || dirty {
 				redraw()
 			}
 		},
@@ -459,18 +537,35 @@ func (a *App) Run() error {
 				contextMenuAt(x, y)
 			}
 		},
+		MiddlePointer: func(x, y float32) {
+			n := runtime.HitNode(tree, x, y)
+			if n != nil && n.Attrs != nil {
+				if fn, ok := n.Attrs["onMiddlePointer"].(func(float32, float32)); ok {
+					fn(x, y)
+					invalidate()
+				}
+			}
+		},
 		ContextMenu: contextMenuAt,
 		TouchDragTarget: func(x, y float32) bool {
 			n := runtime.HitNode(tree, x, y)
 			return n != nil && n.Tag == "slider" && n.Attrs["onPointerDrag"] != nil
 		},
 		Key: func(key int, char rune, isDown, ctrl, shift, alt bool) {
+			if isDown || char != 0 {
+				wheel.stop()
+			}
 			// 同上：GOED_DEBUG_HIT=1 时把按键事件与当前焦点打到 stdout，
 			// 用来区分「按键没送到」与「送到了但焦点不在控件上」。
 			if os.Getenv("GOED_DEBUG_HIT") != "" {
 				fmt.Printf("[key] vk=%d char=%q down=%v ctrl=%v focus=%q\n", key, char, isDown, ctrl, runtime.FocusedID())
 			}
 			if !isDown && char == 0 {
+				previousCtrl, previousShift, previousAlt := runtime.KeyModifiers()
+				if previousCtrl != ctrl || previousShift != shift || previousAlt != alt {
+					dirty = true
+					platform.RequestFrame()
+				}
 				// 纯 keyup 原本直接丢弃；游戏「按住移动」需要它维护按键状态，
 				// 分发给 onKeyUp，不影响只认 keydown 的输入框 / 文本编辑。
 				runtime.DispatchKeyUp(tree, runtime.KeyEvent{
@@ -492,17 +587,23 @@ func (a *App) Run() error {
 			})
 		},
 		Wheel: func(x, y, delta float32) {
-			components.HandleWheel(tree, x, y, delta)
+			if a.smoothScrolling {
+				wheel.Handle(tree, x, y, delta, time.Now())
+			} else {
+				components.HandleWheel(tree, x, y, delta)
+			}
 			hitsMoved = true
 			platform.RequestFrame()
 		},
 		CtrlWheel: func(x, y, delta float32) {
+			wheel.stop()
 			if components.HandleCtrlWheel(tree, x, y, delta) {
 				hitsMoved = true
 				platform.RequestFrame()
 			}
 		},
 		Pan: func(x, y, dx, dy float32) bool {
+			wheel.stop()
 			if !components.HandlePan(tree, x, y, dx, dy) {
 				return false
 			}
@@ -510,6 +611,7 @@ func (a *App) Run() error {
 			return true
 		},
 		BeginPan: func(x, y float32) runtime.PanGesture {
+			wheel.stop()
 			gesture := components.NewPanGesture(func() []*runtime.VNode { return tree }, x, y)
 			move := gesture.Move
 			gesture.Move = func(dx, dy float32) bool {
@@ -534,6 +636,7 @@ func (a *App) Run() error {
 			return n.Attrs["onTextInput"] != nil && !renderer.AttrBool(n, "readonly") && !renderer.AttrBool(n, "disabled")
 		},
 		TextInput: func(text string) bool {
+			wheel.stop()
 			if runtime.DispatchTextInput(tree, text) {
 				invalidate()
 				return true
@@ -571,6 +674,36 @@ func scrollDragNode(n *runtime.VNode) bool {
 	}
 	v, _ := n.Attrs["scrollDrag"].(bool)
 	return v
+}
+
+func findAncestor(roots []*runtime.VNode, target *runtime.VNode, match func(*runtime.VNode) bool) *runtime.VNode {
+	var path []*runtime.VNode
+	var walk func([]*runtime.VNode) bool
+	walk = func(list []*runtime.VNode) bool {
+		for _, node := range list {
+			if node == nil {
+				continue
+			}
+			if node == target {
+				return true
+			}
+			path = append(path, node)
+			if walk(node.Children) {
+				return true
+			}
+			path = path[:len(path)-1]
+		}
+		return false
+	}
+	if !walk(roots) {
+		return nil
+	}
+	for i := len(path) - 1; i >= 0; i-- {
+		if match(path[i]) {
+			return path[i]
+		}
+	}
+	return nil
 }
 
 func iconImage(ico []byte, want int) []byte {

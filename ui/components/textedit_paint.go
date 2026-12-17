@@ -177,6 +177,7 @@ func paintEditable(ctx renderer.Context, n *runtime.VNode, style renderer.TextSt
 	// nowrap / 单行：不按宽度折行，改为横向滚动。
 	nowrap := renderer.AttrBool(n, "nowrap") || !opt.multiline
 	textStyle := style
+	textStyle.CodeTabSize, _ = n.Attrs["codeTabSize"].(int)
 	textStyle.Color = fg
 	textStyle.NoWrap = nowrap
 	textStyle.Align = editorTextAlign(n)
@@ -316,6 +317,8 @@ func paintEditable(ctx renderer.Context, n *runtime.VNode, style renderer.TextSt
 		ctx.DrawText(drawBody, n.X+inputPad-offsetX, drawY, drawW, drawH, textStyle)
 	}
 
+	paintCodeLink(ctx, n, st, lay, body, textStyle, textY, offsetX)
+
 	// 选区高亮：逐可视行画矩形。布局偏移是显示文本偏移，选区是真实值偏移，
 	// 先把两端换算过去，密码全选才能覆盖所有圆点。
 	if from, to, has := st.selRange(); has {
@@ -392,8 +395,20 @@ func paintEditable(ctx renderer.Context, n *runtime.VNode, style renderer.TextSt
 // paintEditorBars 画竖、横滚动条，并记下内容宽供拖动换算。
 func paintEditorBars(ctx renderer.Context, n *runtime.VNode, th theme.Theme, st *editState, lay *inputLayout, scroll float32, nowrap bool) {
 	col := renderer.ColorFrom(th.Separator)
+	width, inset := float32(3.5), float32(6)
+	if th.OverlayScrollbars {
+		if n.Attrs == nil {
+			n.Attrs = runtime.Attrs{}
+		}
+		n.Attrs["overlayScrollbars"], n.Attrs["overlayScrollbarWidth"] = true, th.ScrollbarWidth
+		col = scrollbarColor(n, n.ID(), false, th)
+		width, inset = scrollbarThickness(n, th, false)
+		if st.barDrag == 1 {
+			col.A, width, inset = max(col.A, .60), max(width, 6), max(width, 6)+2
+		}
+	}
 	contentH := float32(lay.maxLine+1)*lay.lineH + 2*inputTopPad
-	if contentH > n.H+1 {
+	if contentH > n.H+1 && (n.Tag != "input" || renderer.AttrBool(n, "multiline")) {
 		barH := n.H * n.H / contentH
 		if barH < 24 {
 			barH = 24
@@ -403,7 +418,7 @@ func paintEditorBars(ctx renderer.Context, n *runtime.VNode, th theme.Theme, st 
 		if contentH > n.H && track > 0 {
 			barY = n.Y + track*(scroll/(contentH-n.H))
 		}
-		ctx.FillRoundedRect(n.X+n.W-6, barY, 3.5, barH, 2, col)
+		ctx.FillRoundedRect(n.X+n.W-inset, barY, width, barH, width/2, col)
 	}
 	if !nowrap {
 		return
@@ -432,7 +447,14 @@ func paintEditorBars(ctx renderer.Context, n *runtime.VNode, th theme.Theme, st 
 	if track > 0 {
 		barX += track * (st.scrollX / (contentW - viewW))
 	}
-	ctx.FillRoundedRect(barX, n.Y+n.H-6, barW, 3.5, 2, col)
+	if th.OverlayScrollbars {
+		col = scrollbarColor(n, n.ID(), true, th)
+		width, inset = scrollbarThickness(n, th, true)
+		if st.barDrag == 2 {
+			col.A, width, inset = max(col.A, .60), max(width, 6), max(width, 6)+2
+		}
+	}
+	ctx.FillRoundedRect(barX, n.Y+n.H-inset, barW, width, width/2, col)
 }
 
 // caretInLine returns the caret rect inside one line box.

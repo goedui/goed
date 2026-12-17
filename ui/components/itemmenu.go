@@ -49,7 +49,6 @@ var (
 	itemMenuSelFG = runtime.RGB(255, 255, 255)
 	itemMenuInkC  = runtime.RGB(228, 228, 228)
 	itemMenuMutC  = runtime.RGB(157, 157, 157)
-	itemMenuDimC  = runtime.RGB(122, 122, 122)
 	itemMenuRuleC = runtime.RGB(60, 60, 60)
 	// itemMenuLinkC marks the footer label as a link. It is the accent, not the
 	// dim body colour, because that row is the only clickable text in the panel.
@@ -92,6 +91,7 @@ func menuRowsFrom(v any) []MenuRow {
 //	onClose            关闭回调：Esc / 点面板外都会走它
 //	selectedBackground 选中行底色（缺省 #04395E）
 //	selectedColor      选中行文字色（缺省白）
+//	itemColor / itemMutedColor / itemBorder / itemAccent 文字、分隔线与链接颜色
 func ItemMenu(parts ...any) *runtime.VNode {
 	n := runtime.H("itemmenu", parts...)
 	if n.Attrs == nil {
@@ -172,6 +172,25 @@ func buildItemMenu(n *runtime.VNode, rows []MenuRow) []*runtime.VNode {
 	if c, ok := renderer.Attr(n, "selectedColor").(runtime.Color); ok && renderer.ColorSet(c) {
 		selFG = c
 	}
+	itemFG := itemMenuInkC
+	if renderer.ColorSet(n.Style.Color) {
+		itemFG = n.Style.Color
+	}
+	if c, ok := renderer.Attr(n, "itemColor").(runtime.Color); ok && renderer.ColorSet(c) {
+		itemFG = c
+	}
+	mutedFG := itemMenuMutC
+	if c, ok := renderer.Attr(n, "itemMutedColor").(runtime.Color); ok && renderer.ColorSet(c) {
+		mutedFG = c
+	}
+	ruleColor := itemMenuRuleC
+	if c, ok := renderer.Attr(n, "itemBorder").(runtime.Color); ok && renderer.ColorSet(c) {
+		ruleColor = c
+	}
+	linkColor := itemMenuLinkC
+	if c, ok := renderer.Attr(n, "itemAccent").(runtime.Color); ok && renderer.ColorSet(c) {
+		linkColor = c
+	}
 
 	var kids []*runtime.VNode
 
@@ -181,12 +200,12 @@ func buildItemMenu(n *runtime.VNode, rows []MenuRow) []*runtime.VNode {
 		var head []*runtime.VNode
 		if title != "" {
 			head = append(head, runtime.Text(runtime.Props{
-				Style: runtime.Style{FontSize: itemMenuHeaderSz, Color: itemMenuMutC},
+				Style: runtime.Style{FontSize: itemMenuHeaderSz, Color: mutedFG},
 			}, title))
 		}
 		if hint != "" {
 			head = append(head, runtime.Text(runtime.Props{
-				Style: runtime.Style{FontSize: itemMenuHeaderSz, Color: itemMenuDimC},
+				Style: runtime.Style{FontSize: itemMenuHeaderSz, Color: mutedFG},
 			}, hint))
 		}
 		kids = append(kids, VStack(runtime.Props{
@@ -196,13 +215,13 @@ func buildItemMenu(n *runtime.VNode, rows []MenuRow) []*runtime.VNode {
 			},
 		}, head))
 		kids = append(kids, Divider(runtime.Props{
-			Style: runtime.Style{Background: itemMenuRuleC},
+			Style: runtime.Style{Background: ruleColor},
 		}))
 	}
 
 	for _, r := range rows {
 		r := r
-		fg, descFG := itemMenuInkC, itemMenuMutC
+		fg, descFG := itemFG, mutedFG
 		var rowBG runtime.Color
 		if r.Active {
 			fg, descFG = selFG, selFG
@@ -244,7 +263,7 @@ func buildItemMenu(n *runtime.VNode, rows []MenuRow) []*runtime.VNode {
 
 	if footer := renderer.AttrString(n, "footer"); footer != "" {
 		kids = append(kids, Divider(runtime.Props{
-			Style: runtime.Style{Background: itemMenuRuleC},
+			Style: runtime.Style{Background: ruleColor},
 		}))
 		var lead *runtime.VNode
 		// Props.Icon doubles as the footer glyph here: the panel has no other
@@ -252,7 +271,7 @@ func buildItemMenu(n *runtime.VNode, rows []MenuRow) []*runtime.VNode {
 		if icon := renderer.AttrString(n, "icon"); icon != "" {
 			lead = Glyph(runtime.Props{
 				Icon:  icon,
-				Style: runtime.Style{Width: 13, Height: 13, Color: itemMenuDimC},
+				Style: runtime.Style{Width: 13, Height: 13, Color: mutedFG},
 			})
 		}
 		kids = append(kids, HStack(runtime.Props{
@@ -262,7 +281,7 @@ func buildItemMenu(n *runtime.VNode, rows []MenuRow) []*runtime.VNode {
 		},
 			lead,
 			runtime.Text(runtime.Props{
-				Style: runtime.Style{Flex: 1, FontSize: itemMenuDescSz, Color: itemMenuDimC},
+				Style: runtime.Style{Flex: 1, FontSize: itemMenuDescSz, Color: mutedFG},
 			}, ""),
 			// The footer label is the panel's "go configure this" link, so it is a
 			// button: a plain Text would look clickable and do nothing.
@@ -270,7 +289,7 @@ func buildItemMenu(n *runtime.VNode, rows []MenuRow) []*runtime.VNode {
 				Style: runtime.Style{
 					Height: 22, Radius: 5, Padding: 0,
 					Background: runtime.Color{}, Border: runtime.Color{},
-					Color: itemMenuLinkC, FontSize: itemMenuDescSz,
+					Color: linkColor, FontSize: itemMenuDescSz,
 				},
 				Variant: "ghost",
 				OnClick: func() {
@@ -414,4 +433,7 @@ func paintItemMenu(ctx renderer.Context, n *runtime.VNode, style renderer.TextSt
 	}
 	ctx.FillRect(px+itemMenuRadius, py, pw-2*itemMenuRadius, 1, accent)
 	renderer.PaintChildren(ctx, n, style, th)
+	if renderer.ColorSet(n.Style.Border) {
+		ctx.DrawRect(px, py, pw, ph, renderer.ColorFrom(n.Style.Border), 1)
+	}
 }

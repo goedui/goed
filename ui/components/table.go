@@ -240,6 +240,33 @@ func distributeTableCols(natural, flex []float32, gap, innerW float32) []float32
 		flex = tableColFlex(nil, n)
 	}
 	widths, _ := renderer.Distribute(natural, flex, gap, innerW)
+	var used float32
+	for _, w := range natural {
+		used += w
+	}
+	remaining := used + float32(n-1)*gap - innerW
+	if remaining > 0 {
+		copy(widths, natural)
+		// Shrink by flexible capacity so short columns cannot strand overflow
+		// after reaching their minimum while a long column stays oversized.
+		for pass := 0; pass < n && remaining > .01; pass++ {
+			var weight float32
+			for i, w := range widths {
+				weight += max(0, w-tableMinCol) * flex[i]
+			}
+			if weight <= 0 {
+				break
+			}
+			var reduced float32
+			for i, w := range widths {
+				capacity := max(0, w-tableMinCol)
+				delta := min(capacity, remaining*capacity*flex[i]/weight)
+				widths[i] -= delta
+				reduced += delta
+			}
+			remaining -= reduced
+		}
+	}
 	for i := range widths {
 		if widths[i] < tableMinCol {
 			widths[i] = tableMinCol

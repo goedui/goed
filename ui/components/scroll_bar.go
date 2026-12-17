@@ -9,9 +9,10 @@ import (
 
 // 预览滚动条拖动。grab 是按下时指针相对滑块顶的距离。
 var (
-	scrollDragID   string
-	scrollDragGrab float32
-	scrollDragH    bool
+	scrollDragID    string
+	scrollDragGrab  float32
+	scrollDragH     bool
+	scrollDragMoved bool
 )
 
 // EnsureScrollDrag 给任意可滚容器挂上滚动条拖拽。
@@ -63,16 +64,8 @@ func scrollBarGeom(n *runtime.VNode) (barY, barH, maxOff float32, ok bool) {
 	if !has || st.contentH <= n.H+1 || n.H <= 0 {
 		return 0, 0, 0, false
 	}
-	pad := scrollThumbPad(n)
-	track := n.H - 2*pad
-	if track < 8 {
-		track = n.H
-		pad = 0
-	}
-	barH = track * n.H / st.contentH
-	if barH < 28 {
-		barH = 28
-	}
+	pad, track := scrollTrack(n, false)
+	barH = max(track*n.H/st.contentH, scrollThumbMinimum(n))
 	if barH > track {
 		barH = track
 	}
@@ -98,16 +91,8 @@ func scrollBarGeomH(n *runtime.VNode) (barX, barW, maxOff float32, ok bool) {
 	if !has || st.content <= n.W+1 || n.W <= 0 {
 		return 0, 0, 0, false
 	}
-	pad := scrollThumbPad(n)
-	track := n.W - 2*pad
-	if track < 8 {
-		track = n.W
-		pad = 0
-	}
-	barW = track * n.W / st.content
-	if barW < 28 {
-		barW = 28
-	}
+	pad, track := scrollTrack(n, true)
+	barW = max(track*n.W/st.content, scrollThumbMinimum(n))
 	if barW > track {
 		barW = track
 	}
@@ -122,7 +107,40 @@ func scrollBarGeomH(n *runtime.VNode) (barX, barW, maxOff float32, ok bool) {
 	return barX, barW, maxOff, true
 }
 
+func scrollThumbMinimum(n *runtime.VNode) float32 {
+	if renderer.AttrBool(n, "overlayScrollbars") {
+		return 32
+	}
+	return 28
+}
+
+// Painting and dragging must use the same track, including the two-axis corner.
+func scrollTrack(n *runtime.VNode, horizontal bool) (pad, track float32) {
+	pad = scrollThumbPad(n)
+	view := n.H
+	if horizontal {
+		view = n.W
+	}
+	track = view - 2*pad
+	if renderer.AttrBool(n, "overlayScrollbars") {
+		other := runtime.OverflowScrolls(n.Style, false) && scrollCachedContentH(scrollID(n)) > n.H+1
+		if !horizontal {
+			other = runtime.OverflowScrolls(n.Style, true) && !renderer.AttrBool(n, "noscrollbar") && scrollCachedContentW(scrollID(n)) > n.W+1
+		}
+		if other {
+			track -= scrollGutter(n)
+		}
+	}
+	if track < 8 {
+		pad, track = 0, max(0, view)
+	}
+	return pad, track
+}
+
 func scrollThumbPad(n *runtime.VNode) float32 {
+	if renderer.AttrBool(n, "overlayScrollbars") {
+		return 2
+	}
 	if renderer.AttrBool(n, "widebar") {
 		return 10
 	}
@@ -133,10 +151,38 @@ func scrollThumbPad(n *runtime.VNode) float32 {
 // 对齐并留一点余量：滑块 6~8 DIP 宽、内缩 10~18，抓取区给到 18~22 才不至于
 // 「看得见点不着」。
 func scrollGutter(n *runtime.VNode) float32 {
+	if renderer.AttrBool(n, "overlayScrollbars") {
+		width, _ := n.Attrs["scrollbarWidth"].(float32)
+		if width <= 0 {
+			width, _ = n.Attrs["overlayScrollbarWidth"].(float32)
+		}
+		return max(10, width+4)
+	}
 	if renderer.AttrBool(n, "widebar") {
 		return 22
 	}
 	return 18
+}
+
+// HitScrollbar reports whether (x, y) lies inside n's visible vertical or horizontal scrollbar track.
+func HitScrollbar(n *runtime.VNode, x, y float32) bool {
+	if n == nil || !scrollableNode(n) {
+		return false
+	}
+	gutter := scrollGutter(n)
+	if runtime.OverflowScrolls(n.Style, false) {
+		if _, _, _, shown := scrollBarGeom(n); shown && scrollbarPainted(n) &&
+			x >= n.X+n.W-gutter && x <= n.X+n.W && y >= n.Y && y <= n.Y+n.H {
+			return true
+		}
+	}
+	if runtime.OverflowScrolls(n.Style, true) {
+		if _, _, _, shown := scrollBarGeomH(n); shown &&
+			y >= n.Y+n.H-gutter && y <= n.Y+n.H && x >= n.X && x <= n.X+n.W {
+			return true
+		}
+	}
+	return false
 }
 
 // scrollbarPainted 与 paintScrollbar 的可见门槛保持一致。
@@ -146,7 +192,11 @@ func scrollbarPainted(n *runtime.VNode) bool {
 		return false
 	}
 	if contentH := scrollCachedContentH(scrollID(n)); contentH > 0 {
-		return contentH > n.H+32
+		threshold := float32(32)
+		if renderer.AttrBool(n, "overlayScrollbars") {
+			threshold = 1
+		}
+		return contentH > n.H+threshold
 	}
 	return true
 }
@@ -160,6 +210,7 @@ func beginScrollDrag(n *runtime.VNode) {
 	// 残留的 id 会让下一次按在内容区也「粘住」滚动条。
 	scrollDragID = ""
 	scrollDragH = false
+	scrollDragMoved = false
 	gutter := scrollGutter(n)
 	// Scroll 标签也走纵向分支，否则预览右侧滚动条按不动。
 	if runtime.OverflowScrolls(n.Style, false) {
@@ -179,7 +230,7 @@ func beginScrollDrag(n *runtime.VNode) {
 			return
 		}
 	}
-	if !runtime.OverflowScrolls(n.Style, true) {
+	if !runtime.OverflowScrolls(n.Style, true) || renderer.AttrBool(n, "noscrollbar") {
 		return
 	}
 	barX, barW, _, shown := scrollBarGeomH(n)
@@ -197,6 +248,7 @@ func beginScrollDrag(n *runtime.VNode) {
 }
 
 func dragScroll(n *runtime.VNode) {
+	scrollDragMoved = false
 	if n == nil || scrollDragID == "" || scrollDragID != scrollID(n) {
 		return
 	}
@@ -225,12 +277,7 @@ func scrollDragJump(n *runtime.VNode, y, barH float32) {
 	if !shown || n.H <= 0 {
 		return
 	}
-	pad := scrollThumbPad(n)
-	track := n.H - 2*pad
-	if track < 8 {
-		track = n.H
-		pad = 0
-	}
+	pad, track := scrollTrack(n, false)
 	span := track - barH
 	if span <= 0 {
 		return
@@ -242,7 +289,13 @@ func scrollDragJump(n *runtime.VNode, y, barH float32) {
 	if off > maxOff {
 		off = maxOff
 	}
-	scrollSetOffset(scrollID(n), false, off)
+	id := scrollID(n)
+	before := scrollGetOffset(id, false)
+	if off == before {
+		return
+	}
+	scrollSetOffset(id, false, off)
+	scrollDragMoved = true
 	if fn := onFloat(n, "onScroll"); fn != nil {
 		fn(off)
 	}
@@ -253,12 +306,7 @@ func scrollDragJumpH(n *runtime.VNode, x, barW float32) {
 	if !shown || n.W <= 0 {
 		return
 	}
-	pad := scrollThumbPad(n)
-	track := n.W - 2*pad
-	if track < 8 {
-		track = n.W
-		pad = 0
-	}
+	pad, track := scrollTrack(n, true)
 	span := track - barW
 	if span <= 0 {
 		return
@@ -270,13 +318,25 @@ func scrollDragJumpH(n *runtime.VNode, x, barW float32) {
 	if off > maxOff {
 		off = maxOff
 	}
-	scrollSetOffset(scrollID(n), true, off)
+	id := scrollID(n)
+	before := scrollGetOffset(id, true)
+	if off == before {
+		return
+	}
+	scrollSetOffset(id, true, off)
+	scrollDragMoved = true
 }
 
 // EndScrollDrag 松手时结束滚动条拖动。
-func EndScrollDrag() { scrollDragID = "" }
+func EndScrollDrag() {
+	scrollDragID = ""
+	scrollDragMoved = false
+}
 
 // ScrollDragging 报告当前是否真的抓着某个滚动条滑块。
 // 宿主用它区分「拖滚动条（只需重排）」与「拖选文字（要重建树）」，
 // 也避免在滚动容器空白处按下时每移动一像素就重排一次。
 func ScrollDragging() bool { return scrollDragID != "" }
+
+// ScrollDragMoved reports whether the latest drag step changed the scroll offset.
+func ScrollDragMoved() bool { return scrollDragMoved }

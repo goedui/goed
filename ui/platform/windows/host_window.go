@@ -29,11 +29,13 @@ func (h *host) setPressed(v int) {
 }
 
 func (h *host) titleBarPx() int32 {
-	return dipToPx(renderer.TitleBarHeight, h.dpi)
+	height, _ := renderer.CaptionMetrics()
+	return dipToPx(height, h.dpi)
 }
 
 func (h *host) captionBtnPx() int32 {
-	return dipToPx(renderer.CaptionButtonWidth, h.dpi)
+	_, width := renderer.CaptionMetrics()
+	return dipToPx(width, h.dpi)
 }
 
 func (h *host) borderPx() int32 {
@@ -82,9 +84,12 @@ func wheelClientDIP(screenX, screenY, originX, originY int32, dpi float32) (floa
 }
 
 func (h *host) emitPointer(x, y float32, down, click bool) {
+	h.cursor.x, h.cursor.y = x, y
+	h.cursor.inside = x >= 0 && y >= 0 && x < h.ctx.width && y < h.ctx.height
 	if h.opts.Pointer != nil {
 		h.opts.Pointer(x, y, down, click)
 	}
+	h.syncCursor(false)
 	if click || down {
 		h.requestFrame()
 	}
@@ -241,6 +246,7 @@ func (h *host) setClientSize(w, ht int) bool {
 }
 
 func (h *host) syncClientSize() {
+	h.ctx.retained = false
 	if h.hwnd == 0 {
 		return
 	}

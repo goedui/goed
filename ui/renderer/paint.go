@@ -41,6 +41,67 @@ func PaintTree(ctx Context, nodes []*runtime.VNode, th theme.Theme) {
 	paintOverlays(ctx, content, style, th)
 }
 
+// PaintScrollSurface needs a retained target and an explicitly isolated, opaque viewport.
+func PaintScrollSurface(ctx Context, nodes []*runtime.VNode, n *runtime.VNode, th theme.Theme) bool {
+	if n == nil || n.W <= 0 || n.H <= 0 || n.Style.Background.A < 1 {
+		return false
+	}
+	backend, ok := ctx.(interface{ RetainsFrame() bool })
+	if !ok || !backend.RetainsFrame() {
+		return false
+	}
+	style := TextStyle{FontFamily: th.FontFamily, FontSize: th.FontSize, Color: ColorFrom(th.Foreground), Weight: 400}
+	found, blocked := false, false
+	var decorations []*runtime.VNode
+	var visit func([]*runtime.VNode, TextStyle)
+	visit = func(list []*runtime.VNode, inherited TextStyle) {
+		for _, item := range list {
+			if item == nil {
+				continue
+			}
+			if item == n {
+				style = inherited
+				found = true
+				continue
+			}
+			if found && (runtime.OverlayTag(item.Tag) || runtime.IsAbsolute(item)) && item.X < n.X+n.W && item.Y < n.Y+n.H && item.X+item.W > n.X && item.Y+item.H > n.Y {
+				if item.Attrs["scrollDecoration"] == true {
+					decorations = append(decorations, item)
+					continue
+				}
+				blocked = true
+				return
+			}
+			if len(item.Children) > 0 {
+				visit(item.Children, applyStyle(inherited, item.Style))
+			}
+		}
+	}
+	visit(nodes, style)
+	if !found || blocked {
+		return false
+	}
+	// A nested popover is painted separately and can extend past this clip.
+	runtime.Walk(n.Children, func(child *runtime.VNode) bool {
+		blocked = runtime.OverlayTag(child.Tag)
+		return blocked
+	})
+	if blocked {
+		return false
+	}
+	resetCullClip()
+	ctx.PushClip(n.X, n.Y, n.W, n.H)
+	defer ctx.PopClip()
+	if n.Tag == "scroll" {
+		layoutNode(ctx, n, n.X, n.Y, n.W, n.H, style, th)
+	}
+	paintLaidOutNode(ctx, n, style, th)
+	for _, item := range decorations {
+		paintLaidOutNode(ctx, item, style, th)
+	}
+	return true
+}
+
 func paintLaidOut(ctx Context, nodes []*runtime.VNode, style TextStyle, th theme.Theme) {
 	var abs, sticky []*runtime.VNode
 	for _, n := range nodes {

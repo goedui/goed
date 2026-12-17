@@ -14,16 +14,21 @@ func (s *HoverState) Update(hits []Hit, x, y float32) bool {
 	}
 	prev, prevIndex := s.hit, s.index
 	s.hit, s.index = next, nextIndex
-	if sameHoverTarget(prev, prevIndex, next, nextIndex) {
-		return false
+	changed := !sameHoverTarget(prev, prevIndex, next, nextIndex)
+	if changed {
+		if prev != nil && prev.OnLeave != nil {
+			prev.OnLeave()
+		}
+		if next != nil && next.OnEnter != nil {
+			next.OnEnter()
+		}
 	}
-	if prev != nil && prev.OnLeave != nil {
-		prev.OnLeave()
+	if next != nil && next.node != nil {
+		if move, ok := next.node.Attrs["onPointerMove"].(func(float32, float32)); ok {
+			move(x, y)
+		}
 	}
-	if next != nil && next.OnEnter != nil {
-		next.OnEnter()
-	}
-	return true
+	return changed
 }
 
 func sameHoverTarget(a *Hit, ai int, b *Hit, bi int) bool {

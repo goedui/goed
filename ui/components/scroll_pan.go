@@ -27,10 +27,10 @@ func NewPanGesture(tree func() []*runtime.VNode, x, y float32) runtime.PanGestur
 		return found
 	}
 	move := func(n *runtime.VNode, dx, dy float32) bool {
-		if dy != 0 && (dispatchWheel(n, x, y, -dy/60) || scrollWithWheel(n, -dy/60, false)) {
+		if dy != 0 && (dispatchWheel(n, x, y, -dy/wheelScrollStep) || scrollWithWheelFixed(n, -dy/wheelScrollStep, false)) {
 			return true
 		}
-		return dx != 0 && scrollWithWheel(n, -dx/60, true)
+		return dx != 0 && scrollWithWheelFixed(n, -dx/wheelScrollStep, true)
 	}
 	return runtime.PanGesture{
 		Move: func(dx, dy float32) bool {

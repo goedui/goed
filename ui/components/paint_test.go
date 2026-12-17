@@ -29,13 +29,14 @@ type mockStroke struct {
 }
 
 type mockContext struct {
-	w, h   float32
-	clears []renderer.Color
-	texts  []string
-	rects  int
-	lines  int
-	draws  []mockTextDraw
-	rounds []mockRound
+	w, h         float32
+	measureCalls int
+	clears       []renderer.Color
+	texts        []string
+	rects        int
+	lines        int
+	draws        []mockTextDraw
+	rounds       []mockRound
 	// fills 记下每个 FillRect 的矩形。只数次数看不出「画在哪儿」，
 	// 标题栏按钮这类靠位置区分的行为需要几何。
 	fills []mockRound
@@ -68,6 +69,7 @@ func (m *mockContext) DrawText(text string, x, y, w, h float32, style renderer.T
 	m.draws = append(m.draws, mockTextDraw{text: text, x: x, y: y, w: w, h: h, style: style})
 }
 func (m *mockContext) MeasureText(text string, _ float32, style renderer.TextStyle) (float32, float32) {
+	m.measureCalls++
 	return float32(len(text)) * style.FontSize * 0.5, style.FontSize * 1.25
 }
 func (m *mockContext) DrawImage([]byte, float32, float32, float32, float32)            {}

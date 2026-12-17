@@ -24,9 +24,12 @@ type pointerGesture struct {
 const touchSlop = 8
 
 func (h *host) emitPointer(x, y float32, down, click bool) {
+	h.cursor.x, h.cursor.y = x, y
+	h.cursor.inside = x >= 0 && y >= 0 && x < h.ctx.Width() && y < h.ctx.Height()
 	if h.opts.Pointer != nil {
 		h.opts.Pointer(x, y, down, click)
 	}
+	h.syncCursor()
 	if click || down {
 		h.requestFrame()
 	}
@@ -99,6 +102,13 @@ func (h *host) onPointerDown(_ js.Value, args []js.Value) any {
 	if button == 2 && !touch {
 		e.Call("preventDefault")
 		h.emitRightPointer(x, y, true)
+		return nil
+	}
+	if button == 1 && !touch {
+		e.Call("preventDefault")
+		if h.opts.MiddlePointer != nil {
+			h.opts.MiddlePointer(x, y)
+		}
 		return nil
 	}
 	if button != 0 {

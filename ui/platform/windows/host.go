@@ -11,25 +11,30 @@ import (
 	"unsafe"
 
 	"github.com/goedui/goed/ui/renderer"
+	uiruntime "github.com/goedui/goed/ui/runtime"
 )
 
 // Options 描述 Direct2D 宿主窗口。
 type Options struct {
-	Title          string
-	Width          int
-	Height         int
-	Dark           bool
-	DarkMode       func() bool
-	NoWindowBorder bool
-	Icon16         []byte
-	Icon32         []byte
-	Paint          func(ctx renderer.Context)
-	Pointer        func(x, y float32, down, click bool)
+	Title             string
+	Width             int
+	Height            int
+	Dark              bool
+	DarkMode          func() bool
+	NoWindowBorder    bool
+	SoftwareRendering bool
+	Icon16            []byte
+	Icon32            []byte
+	Paint             func(ctx renderer.Context)
+	Pointer           func(x, y float32, down, click bool)
+	HandCursor        func(x, y float32) bool
+	Cursor            uiruntime.CursorQuery
 	// RightPointer 报告右键（WM_RBUTTONDOWN / UP），与 platform.Options 同名同义。
-	RightPointer func(x, y float32, down bool)
-	Key          func(key int, char rune, down, ctrl, shift, alt bool)
-	Wheel        func(x, y, delta float32)
-	CtrlWheel    func(x, y, delta float32)
+	RightPointer  func(x, y float32, down bool)
+	MiddlePointer func(x, y float32)
+	Key           func(key int, char rune, down, ctrl, shift, alt bool)
+	Wheel         func(x, y, delta float32)
+	CtrlWheel     func(x, y, delta float32)
 	// Composition 报告输入法组合串（预编辑）：text 为组合中的文本，
 	// cursor 为组合串内的字符偏移。返回 true 表示应用自己绘制组合串。
 	Composition func(text string, cursor int) bool
@@ -98,6 +103,7 @@ type host struct {
 	tracking       bool
 	clientTracking bool
 	pointerDown    bool
+	cursor         pointerCursor
 	keyboard       keyboardState
 	charHigh       uint16
 	iconSm         uintptr
@@ -118,6 +124,7 @@ func Run(opts Options) error {
 		return fmt.Errorf("github.com/goedui/goed/ui: CoInitializeEx 失败: %v", hresult(hr))
 	}
 	defer procCoUninitialize.Call()
+	defer ReleaseFontFiles()
 
 	if opts.Width <= 0 {
 		opts.Width = 800
@@ -192,14 +199,15 @@ func (h *host) create() error {
 	h.class = utf16Ptr("github.com/goedui/goed.ui.d2d.hwnd")
 	h.title = utf16Ptr(h.opts.Title)
 
+	classBig, classSmall := h.prepareIcons()
 	wc := wndClassExW{
 		style:         csHRedraw | csVRedraw,
 		lpfnWndProc:   wndProcCallback,
 		hInstance:     h.instance,
-		hIcon:         loadIcon(idiApplication),
+		hIcon:         classBig,
 		hCursor:       loadCursor(idcArrow),
 		lpszClassName: h.class,
-		hIconSm:       loadIcon(idiApplication),
+		hIconSm:       classSmall,
 	}
 	wc.cbSize = uint32(unsafe.Sizeof(wc))
 	atom, _, err := procRegisterClassExW.Call(uintptr(unsafe.Pointer(&wc)))

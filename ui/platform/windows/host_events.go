@@ -6,6 +6,11 @@ import "unsafe"
 
 func (h *host) handle(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 	switch msg {
+	case wmSetCursor:
+		if wParam == hwnd && uint16(lParam) == htClient && h.setClientCursor() {
+			return 1
+		}
+		h.cursor.inside = false
 	case wmNcCalcSize:
 		return h.handleNcCalcSize(wParam, lParam)
 	case wmNcHitTest:
@@ -85,6 +90,12 @@ func (h *host) handle(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr 
 	case wmRButtonUp:
 		x, y := h.clientDIP(lParam)
 		h.emitRightPointer(x, y, false)
+		return 0
+	case wmMButtonDown:
+		x, y := h.clientDIP(lParam)
+		if h.opts.MiddlePointer != nil {
+			h.opts.MiddlePointer(x, y)
+		}
 		return 0
 	case wmMouseLeave:
 		h.clientTracking = false

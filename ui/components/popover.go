@@ -26,6 +26,7 @@ func init() {
 
 // Popover 菜单/下拉本体。Attrs: anchor, alignX, items []string, onSelect, onClose。
 // items 里 "---" / "-" 画成分隔线。
+// value 高亮当前候选，onKeyDown 优先处理自定义补全按键。
 //
 // 它自己会：按 anchor 找锚点、靠边时夹回画布并上下翻转、Esc 关闭，且由框架在
 // 点击面板外时调用 onClose。三处菜单
@@ -39,7 +40,21 @@ func Popover(parts ...any) *runtime.VNode {
 	if n.Attrs == nil {
 		n.Attrs = runtime.Attrs{}
 	}
+	userKey := n.Attrs["onKeyDown"]
 	n.Attrs["onKeyDown"] = runtime.KeyHandler(func(e runtime.KeyEvent) bool {
+		switch fn := userKey.(type) {
+		case runtime.KeyHandler:
+			if fn != nil && fn(e) {
+				return true
+			}
+		case func(runtime.KeyEvent) bool:
+			if fn != nil && fn(e) {
+				return true
+			}
+		}
+		if !e.Down || e.Char != 0 || e.Ctrl || e.Alt || e.Shift {
+			return false
+		}
 		if e.Key == runtime.KeyEscape {
 			if fn := onVoid(n, "onClose"); fn != nil {
 				fn()
@@ -177,8 +192,18 @@ func layoutPopover(ctx renderer.Context, n *runtime.VNode, x, y, w, h float32, s
 			continue
 		}
 		label, shortcut := splitMenuText(item)
+		rowStyle := runtime.Style{Width: w, Height: row, Color: n.Style.Color}
+		if value := renderer.AttrString(n, "value"); value != "" && value == item {
+			rowStyle.Background, rowStyle.Color = th.Button, th.ButtonForeground
+			if renderer.ColorSet(n.Props.SelectedBackground) {
+				rowStyle.Background = n.Props.SelectedBackground
+			}
+			if renderer.ColorSet(n.Props.SelectedColor) {
+				rowStyle.Color = n.Props.SelectedColor
+			}
+		}
 		child := runtime.H("button", runtime.Props{
-			Style: runtime.Style{Width: w, Height: row},
+			Style: rowStyle,
 			OnClick: func() {
 				if fn := onString(n, "onSelect"); fn != nil {
 					fn(item)
@@ -200,6 +225,9 @@ func paintPopover(ctx renderer.Context, n *runtime.VNode, style renderer.TextSty
 	if renderer.ColorSet(th.SurfaceHover) {
 		th.TitlebarHover = th.SurfaceHover
 	}
+	if renderer.ColorSet(n.Style.Background) {
+		th.Titlebar = n.Style.Background
+	}
 	bg := renderer.ColorFrom(th.Background)
 	if bg.A == 0 {
 		bg = renderer.RGB(255, 255, 255)
@@ -210,6 +238,9 @@ func paintPopover(ctx renderer.Context, n *runtime.VNode, style renderer.TextSty
 	if renderer.ColorSet(th.Surface) {
 		bg = renderer.ColorFrom(th.Surface)
 	}
+	if renderer.ColorSet(n.Style.Background) {
+		bg = renderer.ColorFrom(n.Style.Background)
+	}
 	border := renderer.RGB(150, 158, 172)
 	if th.Dark {
 		border = renderer.RGB(92, 92, 92)
@@ -217,9 +248,16 @@ func paintPopover(ctx renderer.Context, n *runtime.VNode, style renderer.TextSty
 	if renderer.ColorSet(th.Surface) && renderer.ColorSet(th.Separator) {
 		border = renderer.ColorFrom(th.Separator)
 	}
-	shadow := renderer.RGBA(20, 24, 32, 48)
-	ctx.FillRoundedRect(n.X+3, n.Y+4, n.W, n.H, 8, shadow)
+	if renderer.ColorSet(n.Style.Border) {
+		border = renderer.ColorFrom(n.Style.Border)
+	}
+	shadow := renderer.RGBA(15, 23, 42, 30)
+	ctx.FillRoundedRect(n.X+1, n.Y+3, n.W, n.H, 8, shadow)
 	ctx.FillRoundedRect(n.X, n.Y, n.W, n.H, 8, bg)
-	ctx.DrawRect(n.X, n.Y, n.W, n.H, border, 1)
 	renderer.PaintChildren(ctx, n, style, th)
+	if rs, ok := ctx.(renderer.RoundedRectStroker); ok && rs != nil {
+		rs.DrawRoundedRect(n.X, n.Y, n.W, n.H, 8, border, 1)
+	} else {
+		ctx.DrawRect(n.X, n.Y, n.W, n.H, border, 1)
+	}
 }

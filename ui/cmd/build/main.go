@@ -26,14 +26,21 @@ func main() {
 	if *out == "" {
 		*out = defaultOut(pkg)
 	}
+	buildDir, buildPkg := buildTarget(pkg)
+	if !filepath.IsAbs(*out) {
+		if cwd, err := os.Getwd(); err == nil {
+			*out = filepath.Join(cwd, *out)
+		}
+	}
 	// Windows 默认是 PIE。BeginUpdateResource 无法给动态基址的 exe 追加图标。
 	args := []string{"build", "-buildmode=exe", "-o", *out}
 	if flags := firstNonEmpty(*ldflags, *ldflag); flags != "" {
 		args = append(args, "-ldflags", flags)
 	}
-	args = append(args, pkg)
+	args = append(args, buildPkg)
 	fmt.Printf("Go compiler: %s\n", *goTool)
 	cmd := exec.Command(*goTool, args...)
+	cmd.Dir = buildDir
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	if err := cmd.Run(); err != nil {
 		os.Exit(1)
@@ -65,6 +72,16 @@ func pkgDir(pkg string) string {
 		return pkg
 	}
 	return pkg
+}
+
+func buildTarget(pkg string) (dir, target string) {
+	dir, target = ".", pkg
+	if moduleDir := pkgDir(pkg); moduleDir != "." {
+		if _, err := os.Stat(filepath.Join(moduleDir, "go.mod")); err == nil {
+			dir, target = moduleDir, "."
+		}
+	}
+	return dir, target
 }
 
 func firstNonEmpty(values ...string) string {

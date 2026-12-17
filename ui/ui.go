@@ -219,12 +219,21 @@ func Scroll(parts ...any) *VNode {
 	return components.Scroll(parts...)
 }
 
+type VirtualListOptions = components.VirtualListOptions
+
+type VariableListHeights = components.VariableListHeights
+
+func VirtualList(p Props, options VirtualListOptions) *VNode {
+	return components.VirtualList(p, options)
+}
+
 // HorizontalScrollbar renders a classic horizontal scrollbar for the overflow ID in Anchor.
 func HorizontalScrollbar(p Props) *VNode { return components.HorizontalScrollbar(p) }
 
 func ScrollOffset(id string) float32       { return components.ScrollOffset(id) }
 func SetScrollOffset(id string, v float32) { components.SetScrollOffset(id, v) }
 func ScrollMax(id string) float32          { return components.ScrollMax(id) }
+func ScrollDragging() bool                 { return components.ScrollDragging() }
 func ScrollBy(id string, delta float32)    { components.ScrollBy(id, delta) }
 
 // ScrollToEnd 把滚动容器滚到最底。偏移会在下一次布局里被夹到合法范围，
@@ -248,6 +257,11 @@ func LayoutRoot() []*VNode { return renderer.LayoutRoot() }
 
 // PointerPosition returns the last pointer location in client DIP coordinates.
 func PointerPosition() (x, y float32) { return renderer.PointerPos() }
+
+// TextOffsetAt returns the source byte offset under a client DIP point without moving the caret.
+func TextOffsetAt(n *VNode, x, y float32) (int, bool) {
+	return components.TextOffsetAt(n, x, y)
+}
 
 func Switch(parts ...any) *VNode {
 	return components.Switch(parts...)
@@ -307,8 +321,9 @@ func MenuBar(parts ...any) *VNode {
 // WindowCaption 是窗口右上角的最小化 / 最大化 / 关闭。
 // 只负责绘制，点击由宿主的命中区处理。浏览器上返回 nil。
 // 图形钉在客户区最右三格，不跟父级内边距走。
-func WindowCaption() *VNode {
-	return components.WindowCaption()
+// Style.Width / Height optionally resize the strip and its native hit areas.
+func WindowCaption(options ...Props) *VNode {
+	return components.WindowCaption(options...)
 }
 
 func Tabs(parts ...any) *VNode {

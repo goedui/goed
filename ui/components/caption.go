@@ -25,16 +25,23 @@ func init() {
 // 而系统按钮的 hover 不经过 dirty，写进 vnode 的话红色悬停出不来。
 //
 // 宿主没有系统按钮（浏览器）时返回 nil，调用方不必再判断。
-func WindowCaption() *runtime.VNode {
+// 可选 Style.Width / Height 同步调整整个三按钮条及原生命中区。
+func WindowCaption(options ...runtime.Props) *runtime.VNode {
 	if !platform.CaptionButtons {
 		return nil
 	}
-	return runtime.H("caption", runtime.Props{
-		Style: runtime.Style{
-			Width:  float32(3 * renderer.CaptionButtonWidth),
-			Height: float32(renderer.TitleBarHeight),
-		},
-	})
+	p := runtime.Props{}
+	if len(options) > 0 {
+		p.ID, p.Style = options[0].ID, options[0].Style
+	}
+	if p.Style.Width <= 0 {
+		p.Style.Width = 3 * renderer.CaptionButtonWidth
+	}
+	if p.Style.Height <= 0 {
+		p.Style.Height = renderer.TitleBarHeight
+	}
+	renderer.SetCaptionMetrics(p.Style.Height, p.Style.Width/3)
+	return runtime.H("caption", p)
 }
 
 func measureCaption(_ renderer.Context, n *runtime.VNode, _, _ float32, _ renderer.TextStyle, _ theme.Theme) (float32, float32) {
@@ -74,8 +81,8 @@ func paintCaption(ctx renderer.Context, n *runtime.VNode, _ renderer.TextStyle, 
 		return
 	}
 	w := ctx.Width()
-	strip := float32(3 * renderer.CaptionButtonWidth)
-	h := float32(renderer.TitleBarHeight)
+	h, buttonWidth := renderer.CaptionMetrics()
+	strip := 3 * buttonWidth
 	if w < strip {
 		return
 	}
@@ -98,7 +105,7 @@ func paintCaptionStrip(ctx renderer.Context, x, y, w, h float32, hover, pressed 
 	if ctx == nil || !platform.CaptionButtons || w <= 0 || h <= 0 {
 		return
 	}
-	btnW := float32(renderer.CaptionButtonWidth)
+	_, btnW := renderer.CaptionMetrics()
 	if fg.A == 0 {
 		fg = renderer.ColorFrom(th.TitlebarForeground)
 		if fg.A == 0 {

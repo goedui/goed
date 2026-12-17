@@ -58,6 +58,10 @@ func dwriteCreateFactory() (com, error) {
 }
 
 func createHwndRenderTarget(factory com, hwnd uintptr, pxW, pxH uint32, dpi float32) (com, error) {
+	return createWindowTarget(factory, hwnd, pxW, pxH, dpi, false)
+}
+
+func createWindowTarget(factory com, hwnd uintptr, pxW, pxH uint32, dpi float32, software bool) (com, error) {
 	rtProps := d2d1RenderTargetProperties{
 		targetType: d2d1RenderTargetTypeDefault,
 		pixelFormat: d2d1PixelFormat{
@@ -67,6 +71,9 @@ func createHwndRenderTarget(factory com, hwnd uintptr, pxW, pxH uint32, dpi floa
 		dpiX: dpi,
 		dpiY: dpi,
 	}
+	if software {
+		rtProps.targetType = 1 // D2D1_RENDER_TARGET_TYPE_SOFTWARE
+	}
 	hwndProps := d2d1HwndRenderTargetProperties{
 		hwnd: hwnd,
 		pixelSize: d2d1SizeU{
@@ -74,6 +81,9 @@ func createHwndRenderTarget(factory com, hwnd uintptr, pxW, pxH uint32, dpi floa
 			height: pxH,
 		},
 		presentOptions: d2d1PresentOptionsNone,
+	}
+	if software {
+		hwndProps.presentOptions = 1 // D2D1_PRESENT_OPTIONS_RETAIN_CONTENTS
 	}
 	var rt com
 	hr, _, _ := syscall.SyscallN(
@@ -111,6 +121,10 @@ func createSolidColorBrush(rt com) (com, error) {
 // createTextFormat 建一个 IDWriteTextFormat。fontStyle 取 dwriteFontStyleNormal /
 // dwriteFontStyleItalic —— 斜体在**建 format 时**决定，建完改不了。
 func createTextFormat(dwrite com, family *uint16, size float32, weight, fontStyle int, locale *uint16) (com, error) {
+	return createTextFormatWithCollection(dwrite, 0, family, size, weight, fontStyle, locale)
+}
+
+func createTextFormatWithCollection(dwrite, collection com, family *uint16, size float32, weight, fontStyle int, locale *uint16) (com, error) {
 	if weight <= 0 {
 		weight = dwriteFontWeightNormal
 	}
@@ -120,7 +134,7 @@ func createTextFormat(dwrite com, family *uint16, size float32, weight, fontStyl
 		dwrite.slot(idxCreateTextFormat),
 		uintptr(dwrite),
 		uintptr(unsafe.Pointer(family)),
-		0,
+		uintptr(collection),
 		uintptr(uint32(weight)),
 		uintptr(uint32(fontStyle)),
 		uintptr(dwriteFontStretchNormal),

@@ -262,3 +262,30 @@ func TestItemMenuEmptyReturnsNil(t *testing.T) {
 		t.Error("空 items 应返回 nil")
 	}
 }
+
+func TestItemMenuUsesSuppliedPaletteColors(t *testing.T) {
+	panel := ItemMenu(runtime.Props{
+		Items: []MenuRow{{ID: "one", Label: "One", Desc: "First row"}, {ID: "two", Label: "Two", Desc: "Selected", Active: true}},
+		Title: "Choose", Footer: "Settings",
+		Style:              runtime.Style{Background: runtime.RGB(250, 250, 250), Border: runtime.RGB(220, 220, 220), Color: runtime.RGB(30, 40, 50)},
+		SelectedBackground: runtime.RGB(220, 240, 225), SelectedColor: runtime.RGB(20, 60, 30),
+		ItemColor: runtime.RGB(40, 50, 60), ItemMutedColor: runtime.RGB(90, 100, 110),
+		ItemBorder: runtime.RGB(210, 215, 220), ItemAccent: runtime.RGB(7, 193, 96),
+	})
+	ctx := &mockContext{w: 700, h: 800}
+	renderer.PaintTree(ctx, []*runtime.VNode{panel}, theme.Light)
+
+	wantColors := map[string]runtime.Color{
+		"One": runtime.RGB(40, 50, 60), "First row": runtime.RGB(90, 100, 110),
+		"Two": runtime.RGB(20, 60, 30), "Selected": runtime.RGB(20, 60, 30),
+	}
+	runtime.Walk([]*runtime.VNode{panel}, func(node *runtime.VNode) bool {
+		if want, ok := wantColors[node.Text]; ok && node.Style.Color != want {
+			t.Errorf("%q color = %+v, want %+v", node.Text, node.Style.Color, want)
+		}
+		return false
+	})
+	if len(ctx.strokes) == 0 || ctx.strokes[len(ctx.strokes)-1].c != renderer.ColorFrom(runtime.RGB(220, 220, 220)) {
+		t.Fatal("panel border did not use ItemMenu Style.Border")
+	}
+}

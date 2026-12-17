@@ -34,6 +34,7 @@ const (
 //	closeOnEnter Enter 是否关闭，默认 false
 //	width        卡片宽度，默认 400
 //	padding/gap/radius  Optional card geometry, including explicit zero values.
+//	shadow       Set false for large, flat surfaces that don't need a blurred bitmap.
 func Dialog(parts ...any) *runtime.VNode {
 	n := runtime.H("dialog", parts...)
 	if n.Attrs == nil {
@@ -86,7 +87,8 @@ func Dialog(parts ...any) *runtime.VNode {
 	return n
 }
 
-// Drawer puts its content in a full-height panel on the left of a modal backdrop.
+// Drawer puts its content in a full-height modal panel. AlignX: "end" docks it
+// to the right; the default remains the left edge. The width attribute sets its width.
 func Drawer(parts ...any) *runtime.VNode {
 	n := Dialog(parts...)
 	n.Attrs["drawer"] = true
@@ -184,7 +186,11 @@ func layoutDialog(ctx renderer.Context, n *runtime.VNode, x, y, w, h float32, st
 	cardW := dialogCardWidth(n, w)
 	if renderer.AttrBool(n, "drawer") {
 		panel := VStack(runtime.Props{Style: runtime.Style{Align: runtime.Stretch}, OnClick: func() {}}, user)
-		renderer.LayoutNode(ctx, panel, x, y, cardW, h, style, th)
+		panelX := x
+		if renderer.AttrString(n, "alignX") == "end" || renderer.AttrString(n, "alignX") == "right" {
+			panelX += w - cardW
+		}
+		renderer.LayoutNode(ctx, panel, panelX, y, cardW, h, style, th)
 		n.Children = []*runtime.VNode{panel}
 		return
 	}
@@ -227,6 +233,10 @@ func layoutDialog(ctx renderer.Context, n *runtime.VNode, x, y, w, h float32, st
 		pad = 12
 	}
 	pad = dialogDimension(n, "padding", pad)
+	var shadow *runtime.ShadowStyle
+	if enabled, ok := n.Attrs["shadow"].(bool); !ok || enabled {
+		shadow = &runtime.ShadowStyle{Blur: 40, OffsetY: 16, Color: runtime.RGBA(15, 23, 42, 46)}
+	}
 	card := VStack(runtime.Props{
 		Style: runtime.Style{
 			Width:      cardW,
@@ -238,7 +248,7 @@ func layoutDialog(ctx renderer.Context, n *runtime.VNode, x, y, w, h float32, st
 			Border:     dialogCardBorder(th),
 		},
 		// 细描边 + 柔和大投影，卡片从遮罩里浮起来（投影走 Props）。
-		Shadow:  &runtime.ShadowStyle{Blur: 40, OffsetY: 16, Color: runtime.RGBA(15, 23, 42, 46)},
+		Shadow:  shadow,
 		OnClick: func() {},
 		ID:      cardID,
 	}, kids)

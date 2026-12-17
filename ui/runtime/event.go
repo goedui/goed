@@ -56,6 +56,7 @@ type KeyHandler func(KeyEvent) bool
 
 // DispatchKey 把按键交给树：先 dialog / ctxmenu / popover / 焦点控件的 onKeyDown，再根节点。
 func DispatchKey(nodes []*VNode, e KeyEvent) bool {
+	setKeyModifiers(e)
 	if handle := findHandler(nodes, "dialog"); handle != nil {
 		if handle(e) {
 			return true
@@ -158,6 +159,7 @@ func focusedKeyHandler(nodes []*VNode) KeyHandler {
 // 返回 true 表示已消费。
 func DispatchKeyUp(nodes []*VNode, e KeyEvent) bool {
 	e.Down = false
+	setKeyModifiers(e)
 	var handled bool
 	Walk(nodes, func(n *VNode) bool {
 		if n == nil || n.Attrs == nil {

@@ -204,7 +204,7 @@ func handleEditKey(n *runtime.VNode, e runtime.KeyEvent, multiline bool) bool {
 		}
 		return false
 	case runtime.KeyA:
-		if e.Ctrl {
+		if e.Ctrl && !e.Shift {
 			st.selectAll()
 			resetBlink()
 			return true
@@ -633,7 +633,7 @@ func beginBarDrag(n *runtime.VNode) bool {
 		return false
 	}
 	st := stateFor(n)
-	if x >= n.X+n.W-8 && x <= n.X+n.W && y >= n.Y && y <= n.Y+n.H {
+	if (n.Tag != "input" || renderer.AttrBool(n, "multiline")) && x >= n.X+n.W-8 && x <= n.X+n.W && y >= n.Y && y <= n.Y+n.H {
 		contentH := float32(0)
 		if st.layout != nil {
 			contentH = float32(st.layout.maxLine+1)*st.layout.lineH + 2*inputTopPad

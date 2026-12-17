@@ -2,7 +2,27 @@
 
 package windows
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/goedui/goed/ui/renderer"
+)
+
+func TestCustomCaptionGeometryUsesThePaintedHitAreas(t *testing.T) {
+	renderer.SetCaptionMetrics(50, 57.5)
+	t.Cleanup(func() { renderer.SetCaptionMetrics(0, 0) })
+	host := host{dpi: 120}
+	width := int32(1800)
+	if got := hit(1620, 50, width, 1000, 0, host.titleBarPx(), host.captionBtnPx(), false); got != htMinButton {
+		t.Fatalf("painted minimize button hit = %d", got)
+	}
+	if got := hit(1692, 50, width, 1000, 0, host.titleBarPx(), host.captionBtnPx(), false); got != htMaxButton {
+		t.Fatalf("painted maximize button hit = %d", got)
+	}
+	if got := hit(1764, 50, width, 1000, 0, host.titleBarPx(), host.captionBtnPx(), false); got != htClose {
+		t.Fatalf("painted close button hit = %d", got)
+	}
+}
 
 // hit 是 hitTest 的简写：默认「应用不占用标题栏」（clientHit 为 nil，dpi 96）。
 func hit(px, py, cw, ch, border, titleH, btnW int32, maximized bool) uintptr {

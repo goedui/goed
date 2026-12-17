@@ -7,6 +7,7 @@ package components
 
 import (
 	"math"
+	"sort"
 	"strings"
 	"unicode/utf8"
 
@@ -82,6 +83,9 @@ func layoutText(ctx renderer.Context, st *editState, text string, wrapW float32,
 	}
 	_, natural := ctx.MeasureText(" ", wrapW, style)
 	lineH := editorLineStep(style.FontSize, natural)
+	if style.LineSpacing > 0 {
+		lineH = style.LineSpacing
+	}
 	style.LineSpacing = lineH
 	if _, snapped := ctx.MeasureText(" ", wrapW, style); snapped > 0 {
 		lineH = snapped
@@ -105,6 +109,10 @@ func layoutText(ctx renderer.Context, st *editState, text string, wrapW float32,
 // layoutFromBackend 用和 DrawText 同一套折行摆光标。
 // 没有这个接口时退回按单字宽度累加，canvas 上会和画出来的字错开。
 func layoutFromBackend(ctx renderer.Context, text string, wrapW float32, style renderer.TextStyle) *inputLayout {
+	// Platform tab stops differ from the editor's configured fixed-width tabs.
+	if style.CodeTabSize > 0 && strings.IndexByte(text, '\t') >= 0 {
+		return nil
+	}
 	layouter, ok := ctx.(renderer.TextLayouter)
 	if !ok || layouter == nil {
 		return nil
@@ -283,6 +291,13 @@ func (lay *inputLayout) lineForOffset(offset int) int {
 	if offset >= len(lay.text) {
 		return lay.maxLine
 	}
+	if !lay.sparse() {
+		index := sort.Search(len(lay.points), func(i int) bool { return lay.points[i].off > offset })
+		if index > 0 {
+			return lay.points[index-1].line
+		}
+		return 0
+	}
 	if lay.visual {
 		low, high := 0, len(lay.lineStarts)
 		for low+1 < high {
@@ -364,7 +379,7 @@ func (lay *inputLayout) xToOffset(start, end int, x float32) int {
 func (lay *inputLayout) lineEnd(line int) int {
 	end := len(lay.text)
 	if line < lay.maxLine {
-		end = lay.lineStart(line + 1)
+		end = lay.lineByteStart(line + 1)
 		if end > 0 && lay.text[end-1] == '\n' {
 			end--
 		}
@@ -388,14 +403,8 @@ func (lay *inputLayout) pointAt(off int) layoutPoint {
 	if len(lay.points) == 0 {
 		return layoutPoint{}
 	}
-	best := lay.points[0]
-	for _, p := range lay.points {
-		if p.off > off {
-			break
-		}
-		best = p
-	}
-	return best
+	index := sort.Search(len(lay.points), func(i int) bool { return lay.points[i].off > off })
+	return lay.points[max(0, index-1)]
 }
 
 func (lay *inputLayout) lineByteStart(line int) int {
@@ -414,9 +423,10 @@ func (lay *inputLayout) lineByteStart(line int) int {
 	if line > lay.maxLine {
 		return len(lay.text)
 	}
-	for _, p := range lay.points {
-		if p.line == line {
-			return p.off
+	index := sort.Search(len(lay.points), func(i int) bool { return lay.points[i].line >= line })
+	if index < len(lay.points) {
+		if lay.points[index].line == line {
+			return lay.points[index].off
 		}
 	}
 	return len(lay.text)
@@ -429,18 +439,11 @@ func (lay *inputLayout) pointAtLineEnd(line int) layoutPoint {
 		end := lay.lineEnd(line)
 		return layoutPoint{off: end, line: line, x: lay.offsetToX(start, end)}
 	}
-	var best layoutPoint
-	found := false
-	for _, p := range lay.points {
-		if p.line != line {
-			continue
-		}
-		if !found || p.off >= best.off {
-			best = p
-			found = true
-		}
+	index := sort.Search(len(lay.points), func(i int) bool { return lay.points[i].line > line })
+	if index > 0 && lay.points[index-1].line == line {
+		return lay.points[index-1]
 	}
-	return best
+	return layoutPoint{}
 }
 
 func (lay *inputLayout) pointAtXY(x, y float32) layoutPoint {

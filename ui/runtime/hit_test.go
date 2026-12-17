@@ -25,6 +25,29 @@ func TestHitTestTopmostOnClick(t *testing.T) {
 	}
 }
 
+func TestNestedPopoverAboveLaterDialogControl(t *testing.T) {
+	var result string
+	option := H("button", Props{OnClick: func() { result = "option" }})
+	under := H("button", Props{OnClick: func() { result = "under" }})
+	menu := H("popover", option)
+	dialog := H("dialog", H("select", menu), under)
+	for _, n := range []*VNode{option, under, menu, dialog} {
+		n.W, n.H = 80, 40
+	}
+	tree := []*VNode{dialog}
+	if HitNode(tree, 10, 10) != option {
+		t.Fatal("pointer missed menu")
+	}
+	fn := HitTest(CollectHits(tree), 10, 10)
+	if fn == nil {
+		t.Fatal("no click target")
+	}
+	fn()
+	if result != "option" {
+		t.Fatal("menu click reached underlying control")
+	}
+}
+
 func TestHitNodePrefersTopmostPointerDown(t *testing.T) {
 	a := H("input", Props{OnPointerDown: func() {}})
 	a.X, a.Y, a.W, a.H = 0, 0, 100, 40

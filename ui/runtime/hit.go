@@ -32,16 +32,16 @@ func (h Hit) Contains(x, y float32) bool {
 // CollectHits 深度优先收集带 onClick 的节点。后收集的在上层，命中时从后往前找。
 // 浮层整棵子树追加在最后，保证下拉 / 对话框盖住下层内容。
 func CollectHits(nodes []*VNode) []Hit {
+	return collectHits(nodes, hitTarget)
+}
+
+func collectHits(nodes []*VNode, target func(*VNode) bool) []Hit {
 	var base, overlay []Hit
-	collectHitsSplit(nodes, &base, &overlay)
+	collectHitsClipped(nodes, &base, &overlay, nil, target)
 	return append(base, overlay...)
 }
 
-func collectHitsSplit(nodes []*VNode, base, overlay *[]Hit) {
-	collectHitsClipped(nodes, base, overlay, nil)
-}
-
-func collectHitsClipped(nodes []*VNode, base, overlay *[]Hit, clips []hitClip) {
+func collectHitsClipped(nodes []*VNode, base, overlay *[]Hit, clips []hitClip, target func(*VNode) bool) {
 	// 绝对定位节点延后到本层普通节点之后处理；延后的节点必须交给「单节点访问器」，
 	// 不能再喂回本函数——否则它们会被再次延后，无限递归（书签栏崩溃根因）。
 	var abs []*VNode
@@ -54,24 +54,27 @@ func collectHitsClipped(nodes []*VNode, base, overlay *[]Hit, clips []hitClip) {
 			abs = append(abs, n)
 			continue
 		}
-		visitHitClipped(n, base, overlay, clips)
+		visitHitClipped(n, base, overlay, clips, target)
 	}
 	for _, n := range abs {
-		visitHitClipped(n, base, overlay, clips)
+		visitHitClipped(n, base, overlay, clips, target)
 	}
 }
 
 // visitHitClipped 处理单个节点：收集自身 hit，再递归其孩子。
-func visitHitClipped(n *VNode, base, overlay *[]Hit, clips []hitClip) {
+func visitHitClipped(n *VNode, base, overlay *[]Hit, clips []hitClip, target func(*VNode) bool) {
 	if OverlayTag(n.Tag) {
-		collectHitSubtree(n, overlay, overlay, nil)
+		// Nested popovers paint above the entire dialog, including later siblings.
+		var nested []Hit
+		collectHitSubtree(n, overlay, &nested, nil, target)
+		*overlay = append(*overlay, nested...)
 		return
 	}
-	collectHitSubtree(n, base, overlay, clips)
+	collectHitSubtree(n, base, overlay, clips, target)
 }
 
-func collectHitSubtree(n *VNode, base, overlay *[]Hit, clips []hitClip) {
-	if hitTarget(n) {
+func collectHitSubtree(n *VNode, base, overlay *[]Hit, clips []hitClip, target func(*VNode) bool) {
+	if target(n) {
 		*base = append(*base, hitOf(n, clips))
 	}
 	next := clips
@@ -81,13 +84,13 @@ func collectHitSubtree(n *VNode, base, overlay *[]Hit, clips []hitClip) {
 		next[len(clips)] = hitClip{n.X, n.Y, n.X + n.W, n.Y + n.H}
 	}
 	if len(n.Children) > 0 {
-		collectHitsClipped(n.Children, base, overlay, next)
+		collectHitsClipped(n.Children, base, overlay, next, target)
 	}
 }
 
 func hitTarget(n *VNode) bool {
 	return n != nil && n.W > 0 && n.H > 0 && attrEnabled(n) &&
-		(n.OnClick != nil || n.OnEnter != nil || n.OnLeave != nil)
+		(n.OnClick != nil || n.OnEnter != nil || n.OnLeave != nil || n.Attrs["onPointerMove"] != nil)
 }
 
 func hitOf(n *VNode, clips []hitClip) Hit {
@@ -184,6 +187,8 @@ func hitNodeWalk(nodes []*VNode, x, y float32) *VNode {
 		}
 		if n.Attrs != nil {
 			if _, ok := n.Attrs["onPointerDown"].(func()); ok {
+				found = n
+			} else if _, ok := n.Attrs["onMiddlePointer"].(func(float32, float32)); ok {
 				found = n
 			} else if _, ok := n.Attrs["onContextMenu"].(func(float32, float32)); ok {
 				found = n

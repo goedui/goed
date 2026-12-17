@@ -59,3 +59,35 @@ func TestMarkdownGFMCodeCopyAndLinks(t *testing.T) {
 		t.Fatal("inline formatting was discarded")
 	}
 }
+
+func TestMarkdownCodeUsesLightThemeSurfaceAndSyntaxColors(t *testing.T) {
+	n := Markdown(runtime.Props{}, "```go\nfunc main() {}\n```")
+	ctx := &mockContext{w: 500, h: 600}
+	renderer.PaintTree(ctx, []*runtime.VNode{n}, theme.Light)
+
+	var codeBlock, codeLine *runtime.VNode
+	runtime.Walk([]*runtime.VNode{n}, func(node *runtime.VNode) bool {
+		if node.Tag == "markdown-code" {
+			codeBlock = node
+		}
+		if node.Tag == "richtext" && node.Text == "func main() {}" {
+			codeLine = node
+		}
+		return false
+	})
+	if codeBlock == nil || codeLine == nil {
+		t.Fatal("fenced code block did not render")
+	}
+	if codeBlock.Style.Background != theme.Light.Background || codeBlock.Style.Border != theme.Light.Separator {
+		t.Fatalf("code surface did not follow the light theme: %+v", codeBlock.Style)
+	}
+	runs, _ := codeLine.Attrs["runs"].([]TextRun)
+	if len(runs) == 0 || runs[0].Color != lightCodeColors.keyword {
+		t.Fatalf("code syntax colors did not switch to the light palette: %+v", runs)
+	}
+	for _, draw := range ctx.draws {
+		if draw.text == "func" && draw.style.Color != renderer.ColorFrom(lightCodeColors.keyword) {
+			t.Fatalf("keyword text color = %+v", draw.style.Color)
+		}
+	}
+}

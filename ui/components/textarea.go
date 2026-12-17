@@ -87,17 +87,20 @@ func Textarea(parts ...any) *runtime.VNode {
 		}
 	}
 	userWheel := n.Attrs["onWheel"]
+	n.Attrs["nativeWheel"] = userWheel == nil
 	// 滚轮在内容超高时内部滚动。到头返回 false，外层 overflow 容器可以接着滚。
 	// delta 正值表示向上滚，偏移随之减小。
 	n.Attrs["onWheel"] = func(x, y, delta float32) bool {
 		st := stateFor(n)
 		before := st.scrollY
-		st.scrollY -= delta * 48
+		mult := directWheelMultiplier(n.ID(), false, delta)
+		st.scrollY -= delta * wheelEditorStep * mult
 		st.scrollY = clampScrollY(st, n.H)
 		st.viewH = n.H
 		st.scrollSync = false
 		moved := st.scrollY != before
 		if moved {
+			notifyScroll(n, st)
 			platform.RequestFrame()
 		}
 		switch fn := userWheel.(type) {
@@ -141,6 +144,10 @@ func measureTextarea(ctx renderer.Context, n *runtime.VNode, maxW, maxH float32,
 		w = 240
 	}
 	textStyle := textStyleOf(n, style, th)
+	textStyle.CodeTabSize, _ = n.Attrs["codeTabSize"].(int)
+	if spacing, ok := n.Attrs["lineSpacing"].(float32); ok && spacing > 0 {
+		textStyle.LineSpacing = spacing
+	}
 	// nowrap 时不按宽度折行，高度只由硬换行决定。
 	wrapW := w - 2*inputPad
 	if renderer.AttrBool(n, "nowrap") {

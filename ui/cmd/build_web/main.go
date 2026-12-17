@@ -75,6 +75,9 @@ func run(project, dist string, quality int) error {
 	if dist == "" {
 		dist = filepath.Join(project, "web", "dist")
 	}
+	if err := validateOutputLocation(project, dist); err != nil {
+		return err
+	}
 	config, err := readBuildConfig(project, quality)
 	if err != nil {
 		return err
@@ -101,12 +104,7 @@ func run(project, dist string, quality int) error {
 		return err
 	}
 	// Keep cold dependencies compact while allowing hot UI/JS bridge helpers to inline.
-	build := exec.Command("go", "build", "-trimpath", "-gcflags=all=-l",
-		"-gcflags=github.com/goedui/goed/ui/...=", "-gcflags=sync=",
-		"-gcflags=syscall/js=", "-gcflags=unicode/utf8=", "-gcflags=strings=",
-		"-ldflags=-s -w", "-o", tmp.Name(), ".")
-	build.Dir = project
-	build.Env = append(os.Environ(), "GOOS=js", "GOARCH=wasm", "CGO_ENABLED=0")
+	build := buildApplication(project, tmp.Name())
 	build.Stdout, build.Stderr = os.Stdout, os.Stderr
 	if err := build.Run(); err != nil {
 		return fmt.Errorf("compile WebAssembly: %w", err)
@@ -123,23 +121,34 @@ func run(project, dist string, quality int) error {
 	if err != nil {
 		return fmt.Errorf("package WebAssembly: %w", err)
 	}
-	total := len(entry) + len(script)
+	files, err := webOutputFiles(project, entry, script)
+	if err != nil {
+		return err
+	}
+	total := 0
+	for _, file := range files {
+		total += len(file.Data)
+	}
 	if config.MaxBytes > 0 && total > config.MaxBytes {
 		return fmt.Errorf("Web output is %d bytes, exceeding web/build.json maxBytes %d", total, config.MaxBytes)
 	}
-	if err := os.MkdirAll(dist, 0755); err != nil {
-		return err
-	}
-	if err := os.WriteFile(filepath.Join(dist, "goed.js"), script, 0644); err != nil {
-		return err
-	}
-	if err := os.WriteFile(filepath.Join(dist, "index.html"), entry, 0644); err != nil {
+	if err := publishWebOutput(dist, files); err != nil {
 		return err
 	}
 	fmt.Printf("brotli level: %d\n", quality)
 	fmt.Printf("index.html: %d bytes\ngoed.js: %d bytes\n", len(entry), len(script))
 	fmt.Printf("%s: %d bytes (%.2f MB)\n", dist, total, float64(total)/1000000)
 	return nil
+}
+
+func buildApplication(project, output string) *exec.Cmd {
+	build := exec.Command("go", "build", "-trimpath", "-gcflags=all=-l",
+		"-gcflags=github.com/goedui/goed/ui/...=", "-gcflags=sync=",
+		"-gcflags=syscall/js=", "-gcflags=unicode/utf8=", "-gcflags=strings=",
+		"-ldflags=-s -w", "-o", output, ".")
+	build.Dir = project
+	build.Env = append(os.Environ(), "GOOS=js", "GOARCH=wasm", "CGO_ENABLED=0")
+	return build
 }
 
 func entryHTML(project string) ([]byte, error) {

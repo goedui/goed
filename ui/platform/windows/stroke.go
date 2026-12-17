@@ -129,13 +129,15 @@ func (c *d2dContext) DrawRoundStroke(pts []renderer.StrokePoint, width float32, 
 
 func fillSink(sink com, pts []renderer.StrokePoint, closed bool) bool {
 	start := d2d1Point2F{pts[0].X, pts[0].Y}
-	// D2D1_POINT_2F 是 8 字节，x64 上按值进寄存器，不能传指针。
-	syscall.SyscallN(
-		sink.slot(idxSinkBeginFigure),
-		uintptr(sink),
-		packPoint(start),
-		uintptr(d2d1FigureBeginFilled),
-	)
+	// D2D1_POINT_2F is passed by value, split across two stack words on 386.
+	if unsafe.Sizeof(uintptr(0)) == 4 {
+		syscall.SyscallN(sink.slot(idxSinkBeginFigure), uintptr(sink),
+			uintptr(math.Float32bits(start.x)), uintptr(math.Float32bits(start.y)),
+			uintptr(d2d1FigureBeginFilled))
+	} else {
+		syscall.SyscallN(sink.slot(idxSinkBeginFigure), uintptr(sink),
+			packPoint(start), uintptr(d2d1FigureBeginFilled))
+	}
 	for i := 1; i < len(pts); i++ {
 		p := pts[i]
 		if p.Curve {
@@ -148,7 +150,12 @@ func fillSink(sink com, pts []renderer.StrokePoint, closed bool) bool {
 			runtime.KeepAlive(seg)
 			continue
 		}
-		syscall.SyscallN(sink.slot(idxSinkAddLine), uintptr(sink), packPoint(d2d1Point2F{p.X, p.Y}))
+		if unsafe.Sizeof(uintptr(0)) == 4 {
+			syscall.SyscallN(sink.slot(idxSinkAddLine), uintptr(sink),
+				uintptr(math.Float32bits(p.X)), uintptr(math.Float32bits(p.Y)))
+		} else {
+			syscall.SyscallN(sink.slot(idxSinkAddLine), uintptr(sink), packPoint(d2d1Point2F{p.X, p.Y}))
+		}
 	}
 	end := uintptr(d2d1FigureEndOpen)
 	if closed {

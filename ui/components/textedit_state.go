@@ -56,10 +56,11 @@ type editState struct {
 	// 同一帧里的旧节点（props 还是老值）不能拿来覆盖编辑缓冲。
 	lastProp string
 	// 撤销 / 重做：只存改动片段，按字节预算裁剪
-	undo      []editSnap
-	redo      []editSnap
-	undoBytes int
-	redoBytes int
+	undo           []editSnap
+	redo           []editSnap
+	undoBytes      int
+	redoBytes      int
+	undoLimitBytes int
 	// 最近一次绘制缓存的光标矩形（客户区 DIP），供输入法定位候选窗。
 	caretRect [4]float32
 	caretOK   bool
@@ -82,6 +83,7 @@ type editState struct {
 	layout      *inputLayout
 	layouts     [2]*inputLayout
 	layoutStyle layoutStyleKey
+	codeCache   codeLineCache
 	glyphW      map[rune]float32
 	glyphLineH  float32
 	// masked 表示 layout 建立在密码圆点上。布局偏移是显示文本偏移，
@@ -142,17 +144,26 @@ func ResetInputState(id string) {
 func stateFor(n *runtime.VNode) *editState {
 	id := n.ID()
 	prop := renderer.AttrString(n, "value")
+	undoLimit := maxUndoBytes
+	if configured, ok := n.Attrs["undoByteLimit"].(int); ok && configured > 0 {
+		undoLimit = min(maxUndoBytes, configured)
+	}
 	reveal := runtime.IsFocused(n) && n.Tag != "textarea" && !renderer.AttrBool(n, "multiline")
 	if id == "" {
-		return &editState{value: prop, caret: len(prop), anchor: len(prop), lastProp: prop, scrollSync: reveal}
+		return &editState{value: prop, caret: len(prop), anchor: len(prop), lastProp: prop, scrollSync: reveal, undoLimitBytes: undoLimit}
 	}
 	editMu.Lock()
 	defer editMu.Unlock()
 	st := editStates[id]
 	if st == nil {
-		st = &editState{value: prop, caret: len(prop), anchor: len(prop), lastProp: prop, scrollSync: reveal}
+		st = &editState{value: prop, caret: len(prop), anchor: len(prop), lastProp: prop, scrollSync: reveal, undoLimitBytes: undoLimit}
 		editStates[id] = st
 		return st
+	}
+	if st.undoLimitBytes != undoLimit {
+		st.undoLimitBytes = undoLimit
+		st.trimUndo()
+		st.trimRedo()
 	}
 	if prop != st.lastProp {
 		st.lastProp = prop
@@ -291,7 +302,11 @@ func (st *editState) coalesceInsert(s editSnap) bool {
 }
 
 func (st *editState) trimUndo() {
-	for len(st.undo) > undoLimit || (st.undoBytes > maxUndoBytes && len(st.undo) > 1) {
+	limit := st.undoLimitBytes
+	if limit <= 0 {
+		limit = maxUndoBytes
+	}
+	for len(st.undo) > undoLimit || (st.undoBytes > limit && len(st.undo) > 1) {
 		st.undoBytes -= editSnapSize(st.undo[0])
 		st.undo = st.undo[1:]
 	}
@@ -301,7 +316,11 @@ func (st *editState) trimUndo() {
 }
 
 func (st *editState) trimRedo() {
-	for len(st.redo) > undoLimit || (st.redoBytes > maxUndoBytes && len(st.redo) > 1) {
+	limit := st.undoLimitBytes
+	if limit <= 0 {
+		limit = maxUndoBytes
+	}
+	for len(st.redo) > undoLimit || (st.redoBytes > limit && len(st.redo) > 1) {
 		st.redoBytes -= editSnapSize(st.redo[0])
 		st.redo = st.redo[1:]
 	}

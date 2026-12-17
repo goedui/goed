@@ -134,7 +134,10 @@ func paintLargeEditable(ctx renderer.Context, n *runtime.VNode, style renderer.T
 	textY := n.Y + inputTopPad + float32(startLine)*lineH - scroll
 	ctx.PushClip(n.X+1, n.Y+1, n.W-2, n.H-2)
 	paintTextHighlights(ctx, n, st, lay, body, textStyle, n.Y+inputTopPad-scroll, offsetX)
-	drawEditorText(ctx, body[start:end], n.X+inputPad-offsetX, textY, n.W-2*inputPad, n.H+lineH, lineH, textStyle)
+	if !paintCodeText(ctx, n, body[start:end], n.X+inputPad-offsetX, textY, n.W-2*inputPad, n.H+lineH, lineH, textStyle) {
+		drawEditorText(ctx, body[start:end], n.X+inputPad-offsetX, textY, n.W-2*inputPad, n.H+lineH, lineH, textStyle)
+	}
+	paintCodeLink(ctx, n, st, lay, body, textStyle, n.Y+inputTopPad-scroll, offsetX)
 	paintSparseSelection(ctx, n, th, st, lay, body, textStyle, startLine, endLine, offsetX, scroll)
 
 	caret := clampCaret(body, st.displayCaretOffset())

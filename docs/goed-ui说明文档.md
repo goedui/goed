@@ -30,6 +30,21 @@ go run ./helloworld
 
 Windows 10/11 是主要桌面平台；Linux 使用 X11 后端，Web 使用 `js/wasm` 后端。macOS 后端尚未实现。
 
+## Windows 安装包发布
+
+在仓库根目录执行：
+
+```powershell
+go run ./ui/cmd/publish -o wx.pub.exe ./wx
+# 或在 wx 目录内：go run ../ui/cmd/publish -o wx.pub.exe .
+```
+
+发布工具直接基于 `ui/` 生成单文件亮色安装器，不引入第三方打包库或外部安装器工具。三屏依次为：欢迎及安装全路径选择、可选桌面/开始菜单快捷方式及默认名称、完成后点击按钮打开应用。图标复用项目 ICO/PNG，快捷方式通过 Windows 原生 COM API 创建。
+
+应用和向导默认以 `-buildmode=exe -trimpath -ldflags="-s -w -H windowsgui"` 构建。构建机需要 Windows 和仓库 Go 工具链，接收者不需要 Go。可提供 `publish.json` 配置名称、版本、发布者、exe 文件名及图标，`wx/publish.json` 是示例。不修改根 `go.mod` / `go.sum`。默认仅为当前用户安装，要求新目录或空目录，不覆盖已有文件/同名快捷方式；当前不提供自动升级与卸载程序。
+
+更多选项、资源限制、测试方式及代码签名说明见 [`ui/cmd/publish/README.md`](../ui/cmd/publish/README.md)。
+
 ## Web 构建
 
 在仓库根目录执行，构建只需要 Go：

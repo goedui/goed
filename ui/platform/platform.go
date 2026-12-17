@@ -16,19 +16,24 @@ type Options struct {
 	// DarkMode 在 UI 线程查询当前主题；nil 时使用 Dark。
 	DarkMode func() bool
 	// NoWindowBorder 禁用 Windows 窗口描边。
-	NoWindowBorder bool
+	NoWindowBorder    bool
+	SoftwareRendering bool
 	// Icon16 / Icon32 是 BITMAPINFOHEADER + XOR + AND 的 Windows 图标位图。
 	Icon16 []byte
 	Icon32 []byte
 	Paint  func(ctx renderer.Context)
 	// Pointer 报告客户区指针。单位 DIP。click 为 true 表示一次完整单击（左键抬起）。
 	Pointer func(x, y float32, down, click bool)
+	// Cursor queries laid-out regions in DIP; HandCursor is the legacy fallback.
+	Cursor     runtime.CursorQuery
+	HandCursor func(x, y float32) bool
 	// RightPointer 报告右键，单位 DIP，down 为 true 表示按下；只在按下时回调一次
 	// （抬起不通知，浏览器 contextmenu 也是这个时机）。
 	//
 	// 单独一条通道而不是给 Pointer 加 button 参数：Pointer 是既有公开字段，加参数要
 	// 把四个宿主一起改；而右键目前只有「弹上下文菜单」一种用途，nil 就是「不要右键」。
-	RightPointer func(x, y float32, down bool)
+	RightPointer  func(x, y float32, down bool)
+	MiddlePointer func(x, y float32)
 	// Key 报告按键。char 非 0 表示文本输入。
 	Key func(key int, char rune, down, ctrl, shift, alt bool)
 	// Wheel 报告滚轮。delta 以“格”为单位（120 像素单位 / 120）。
@@ -145,6 +150,7 @@ var CaptionButtons = true
 //
 // 幂等：没有绑定时调用也是安全的。
 func Unbind() {
+	renderer.SetCaptionMetrics(0, 0)
 	Post = nil
 	HWND = 0
 	SetWindowSize = nil

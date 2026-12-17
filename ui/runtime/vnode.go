@@ -61,11 +61,13 @@ type Props struct {
 	OnCtrlWheel any
 	// OnScroll 在编辑框纵向滚动偏移变化时回调（滚轮、光标跟随、外部设置都会
 	// 经绘制出口统一通知），供「编辑区滚动 → 预览同步」这类联动使用。
-	OnScroll      func(float32)
-	OnPaint       any
-	OnPointerDown func()
-	OnPointerDrag func()
-	OnPointerUp   func()
+	OnScroll        func(float32)
+	OnPaint         any
+	OnPointerDown   func()
+	OnMiddlePointer func(float32, float32)
+	OnPointerDrag   func()
+	OnPointerUp     func()
+	OnPointerMove   func(float32, float32)
 	// OnContextMenu 在指针按下右键、且按在这个节点上时回调，x/y 是客户区指针位置
 	// （DIP）。
 	//
@@ -85,10 +87,10 @@ type Props struct {
 	Term           any
 	ContentWidth   float32
 
-	SelectedBackground, SelectedColor                 Color
-	ItemBackground, ItemColor, ItemBorder, CloseColor Color
-	OpenBackground, OpenColor                         Color
-	OnBG, OffBG, Knob                                 any
+	SelectedBackground, SelectedColor                                             Color
+	ItemBackground, ItemColor, ItemMutedColor, ItemBorder, ItemAccent, CloseColor Color
+	OpenBackground, OpenColor                                                     Color
+	OnBG, OffBG, Knob                                                             any
 
 	// Gradient 让节点背景走线性渐变填充（按钮、强调底）。nil 表示不用渐变，
 	// 走 Style.Background 纯色。方向由 Vertical 决定，端点色 A==0 视为未设置。
@@ -318,11 +320,17 @@ func applyProps(n *VNode, p Props) *VNode {
 	if p.OnPointerDown != nil {
 		put("onPointerDown", p.OnPointerDown)
 	}
+	if p.OnMiddlePointer != nil {
+		put("onMiddlePointer", p.OnMiddlePointer)
+	}
 	if p.OnPointerDrag != nil {
 		put("onPointerDrag", p.OnPointerDrag)
 	}
 	if p.OnPointerUp != nil {
 		put("onPointerUp", p.OnPointerUp)
+	}
+	if p.OnPointerMove != nil {
+		put("onPointerMove", p.OnPointerMove)
 	}
 	if p.OnContextMenu != nil {
 		put("onContextMenu", p.OnContextMenu)
@@ -346,7 +354,9 @@ func applyProps(n *VNode, p Props) *VNode {
 	putColor("selectedColor", p.SelectedColor)
 	putColor("itemBackground", p.ItemBackground)
 	putColor("itemColor", p.ItemColor)
+	putColor("itemMutedColor", p.ItemMutedColor)
 	putColor("itemBorder", p.ItemBorder)
+	putColor("itemAccent", p.ItemAccent)
 	putColor("closeColor", p.CloseColor)
 	putColor("openBackground", p.OpenBackground)
 	putColor("openColor", p.OpenColor)
